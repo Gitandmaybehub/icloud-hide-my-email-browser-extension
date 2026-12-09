@@ -14,117 +14,313 @@ import { getBrowserStorageValue } from '../../storage';
 const EMAIL_INPUT_QUERY_STRING =
   'input[type="email"], input[name="email"], input[id="email"]';
 
-const LOADING_COPY = 'Hide My Email — Loading...';
+const LOADING_COPY = 'Making a private address...';
 
-// A unique CSS class prefix is used to guarantee that the style injected
-// by the extension does not interfere with the existing style of
-// a web page.
-const STYLE_CLASS_PREFIX = 'd1691f0f-b8f0-495e-9ffb-fe4e6f84b518';
+// Space between the email box and the suggestion card, in pixels.
+const GAP = 6;
 
-const className = (shortName: string): string =>
-  `${STYLE_CLASS_PREFIX}-${shortName}`;
+// The suggestion card lives in its own shadow root that is attached to
+// <html>, outside the page's layout. This keeps it from ever pushing the
+// page around or landing on top of the email box, and keeps page styles
+// from leaking into it (and its styles from leaking into the page).
+const CARD_CSS = `
+:host { all: initial; }
+.card {
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 360px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  font: 13px/1.35 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
+  color: #1d1d1f;
+  animation: pop 120ms ease-out;
+}
+@keyframes pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.close {
+  all: unset;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  cursor: pointer;
+  flex: none;
+  color: #6e6e73;
+  font-size: 12px;
+  line-height: 1;
+}
+.close:hover { background: rgba(0, 0, 0, 0.08); color: #1d1d1f; }
+.row:hover:not([aria-disabled='true']) .close { color: rgba(255, 255, 255, 0.85); }
+.row {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.row:hover:not([aria-disabled='true']), .row:focus-visible { background: #0071e3; color: #fff; }
+.row:hover:not([aria-disabled='true']) .sub, .row:focus-visible .sub { color: rgba(255, 255, 255, 0.85); }
+.row[aria-disabled='true'] { cursor: default; }
+.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #3aa0ff, #0a6cf0);
+  color: #fff;
+}
+.text { min-width: 0; flex: 1; }
+.main {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sub { font-size: 11px; color: #6e6e73; }
+.spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-color-scheme: dark) {
+  .card {
+    background: rgba(40, 40, 42, 0.92);
+    border-color: rgba(255, 255, 255, 0.12);
+    color: #f5f5f7;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  }
+  .close, .sub { color: #a1a1a6; }
+  .close:hover { background: rgba(255, 255, 255, 0.1); color: #f5f5f7; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card { animation: none; }
+}
+`;
+
+const ENVELOPE_SVG =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>';
+
+type CardState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; hme: string }
+  | { kind: 'error'; message: string };
+
+type Suggestion = {
+  id: string;
+  host: HTMLDivElement;
+  state: CardState;
+  setState: (state: CardState) => void;
+  show: () => void;
+  hide: () => void;
+  destroy: () => void;
+};
 
 type AutofillableInputElement = {
   inputElement: HTMLInputElement;
-  buttonSupport?: {
-    btnElement: HTMLButtonElement;
-    inputOnFocusCallback: (ev: FocusEvent) => void;
-    inputOnBlurCallback: (ev: FocusEvent) => void;
-    btnOnMousedownCallback: (ev: MouseEvent) => void;
+  suggestion?: Suggestion;
+};
+
+// Looks up a suggestion card by the id the background script sends back.
+const suggestionsById = new Map<string, Suggestion>();
+
+const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
+  const id = uuidv4();
+  const host = document.createElement('div');
+  host.setAttribute('data-hide-my-email', id);
+  host.style.cssText =
+    'position:fixed;top:0;left:0;z-index:2147483647;display:none;margin:0;padding:0;border:0;';
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `<style>${CARD_CSS}</style>
+    <div class="card" role="dialog" aria-label="Hide My Email">
+      <div class="row" role="button" tabindex="-1">
+        <div class="icon"></div>
+        <div class="text"><div class="main"></div><div class="sub">Hide My Email</div></div>
+        <button class="close" type="button" aria-label="Close" title="Close">&#x2715;</button>
+      </div>
+    </div>`;
+
+  const row = shadow.querySelector<HTMLDivElement>('.row')!;
+  const icon = shadow.querySelector<HTMLDivElement>('.icon')!;
+  const main = shadow.querySelector<HTMLDivElement>('.main')!;
+  const closeBtn = shadow.querySelector<HTMLButtonElement>('.close')!;
+
+  let visible = false;
+  // When the user closes the card or starts typing, keep it away until
+  // the next time they click into the email box.
+  let dismissed = false;
+  let frame = 0;
+
+  const position = () => {
+    frame = 0;
+    if (!visible) return;
+    const rect = inputElement.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      host.style.display = 'none';
+      return;
+    }
+    host.style.display = 'block';
+    const card = host.offsetHeight;
+    const cardWidth = host.offsetWidth;
+    const below = rect.bottom + GAP;
+    const fitsBelow = below + card <= window.innerHeight;
+    const fitsAbove = rect.top - GAP - card >= 0;
+    const top = fitsBelow || !fitsAbove ? below : rect.top - GAP - card;
+    const left = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - cardWidth - 8)
+    );
+    host.style.top = `${Math.round(top)}px`;
+    host.style.left = `${Math.round(left)}px`;
   };
-};
 
-const disableButton = (
-  btn: HTMLButtonElement,
-  cursorClass: string,
-  copy: string
-): void => {
-  btn.innerHTML = copy;
-  btn.setAttribute('disabled', 'true');
-  btn.classList.remove(className('hover-button'));
-  btn.classList.forEach((name) => {
-    if (name.startsWith(className('cursor-'))) {
-      btn.classList.remove(name);
+  const schedulePosition = () => {
+    if (!frame) frame = requestAnimationFrame(position);
+  };
+
+  const render = (state: CardState) => {
+    if (state.kind === 'loading') {
+      icon.innerHTML = '<div class="spin"></div>';
+      main.textContent = LOADING_COPY;
+      row.setAttribute('aria-disabled', 'true');
+    } else if (state.kind === 'ready') {
+      icon.innerHTML = ENVELOPE_SVG;
+      main.textContent = state.hme;
+      row.setAttribute('aria-disabled', 'false');
+    } else {
+      icon.innerHTML = ENVELOPE_SVG;
+      main.textContent = state.message;
+      row.setAttribute('aria-disabled', 'true');
     }
+    if (visible) schedulePosition();
+  };
+
+  const suggestion: Suggestion = {
+    id,
+    host,
+    state: { kind: 'loading' },
+    setState: (state) => {
+      suggestion.state = state;
+      render(state);
+    },
+    show: () => {
+      if (dismissed || inputElement.value.trim() !== '') return;
+      if (!host.isConnected) document.documentElement.appendChild(host);
+      visible = true;
+      position();
+      window.addEventListener('scroll', schedulePosition, true);
+      window.addEventListener('resize', schedulePosition);
+    },
+    hide: () => {
+      visible = false;
+      host.style.display = 'none';
+      window.removeEventListener('scroll', schedulePosition, true);
+      window.removeEventListener('resize', schedulePosition);
+    },
+    destroy: () => {
+      suggestion.hide();
+      host.remove();
+      suggestionsById.delete(id);
+      inputElement.removeEventListener('focus', onFocus);
+      inputElement.removeEventListener('blur', onBlur);
+      inputElement.removeEventListener('input', onInput);
+      inputElement.removeEventListener('keydown', onKeydown);
+    },
+  };
+
+  // Keep focus in the email box when the card is clicked, so the
+  // box's blur handler does not close the card mid-click.
+  host.addEventListener('mousedown', (ev) => ev.preventDefault());
+
+  closeBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    dismissed = true;
+    suggestion.hide();
   });
-  btn.classList.add(className(cursorClass));
-};
 
-const enableButton = (
-  btn: HTMLButtonElement,
-  cursorClass: string,
-  copy: string
-): void => {
-  btn.innerHTML = copy;
-  btn.removeAttribute('disabled');
-  btn.classList.add(className('hover-button'));
-  btn.classList.forEach((name) => {
-    if (name.startsWith(className('cursor-'))) {
-      btn.classList.remove(name);
-    }
+  row.addEventListener('click', async () => {
+    if (suggestion.state.kind !== 'ready') return;
+    const hme = suggestion.state.hme;
+    suggestion.setState({ kind: 'loading' });
+    await browser.runtime.sendMessage({
+      type: MessageType.ReservationRequest,
+      data: { hme, label: window.location.host, elementId: id },
+    } as Message<ReservationRequestData>);
   });
-  btn.classList.add(className(cursorClass));
-};
 
-const makeButtonSupport = (
-  inputElement: HTMLInputElement
-): AutofillableInputElement['buttonSupport'] => {
-  const btnElement = document.createElement('button');
-  const btnElementId = uuidv4();
-  btnElement.setAttribute('id', btnElementId);
-  btnElement.setAttribute('type', 'button');
-  btnElement.classList.add(className('button'));
-
-  disableButton(btnElement, 'cursor-not-allowed', LOADING_COPY);
-
-  const inputOnFocusCallback = async () => {
-    disableButton(btnElement, 'cursor-progress', LOADING_COPY);
-    inputElement.parentNode?.insertBefore(btnElement, inputElement.nextSibling);
-
+  const onFocus = async () => {
+    dismissed = false;
+    suggestion.setState({ kind: 'loading' });
+    suggestion.show();
+    if (dismissed || inputElement.value.trim() !== '') return;
     await browser.runtime.sendMessage({
       type: MessageType.GenerateRequest,
-      data: btnElementId,
+      data: id,
     });
   };
 
-  inputElement.addEventListener('focus', inputOnFocusCallback);
+  const onBlur = () => suggestion.hide();
 
-  const inputOnBlurCallback = () => {
-    disableButton(btnElement, 'cursor-not-allowed', LOADING_COPY);
-    btnElement.remove();
+  // The person is typing their own address: get out of the way.
+  const onInput = (ev: Event) => {
+    if (!ev.isTrusted) return;
+    if (inputElement.value.trim() !== '') {
+      dismissed = true;
+      suggestion.hide();
+    }
   };
 
-  inputElement.addEventListener('blur', inputOnBlurCallback);
-
-  const btnOnMousedownCallback = async (ev: MouseEvent) => {
-    ev.preventDefault();
-    const hme = btnElement.innerHTML;
-    disableButton(btnElement, 'cursor-progress', LOADING_COPY);
-    await browser.runtime.sendMessage({
-      type: MessageType.ReservationRequest,
-      data: { hme, label: window.location.host, elementId: btnElement.id },
-    } as Message<ReservationRequestData>);
+  const onKeydown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape' && visible) {
+      dismissed = true;
+      suggestion.hide();
+    } else if (
+      ev.key === 'ArrowDown' &&
+      visible &&
+      suggestion.state.kind === 'ready'
+    ) {
+      ev.preventDefault();
+      row.click();
+    }
   };
 
-  btnElement.addEventListener('mousedown', btnOnMousedownCallback);
+  inputElement.addEventListener('focus', onFocus);
+  inputElement.addEventListener('blur', onBlur);
+  inputElement.addEventListener('input', onInput);
+  inputElement.addEventListener('keydown', onKeydown);
 
-  return {
-    btnElement,
-    inputOnFocusCallback,
-    inputOnBlurCallback,
-    btnOnMousedownCallback,
-  };
+  render(suggestion.state);
+  suggestionsById.set(id, suggestion);
+
+  // The email box may already be focused when the page loads.
+  if (document.activeElement === inputElement) {
+    onFocus();
+  }
+
+  return suggestion;
 };
 
-const removeButtonSupport = (
-  inputElement: HTMLInputElement,
-  buttonSupport: NonNullable<AutofillableInputElement['buttonSupport']>
-): void => {
-  const { btnElement, inputOnFocusCallback, inputOnBlurCallback } =
-    buttonSupport;
-  inputElement.removeEventListener('focus', inputOnFocusCallback);
-  inputElement.removeEventListener('blur', inputOnBlurCallback);
-  btnElement.remove();
+const fillInput = (inputElement: HTMLInputElement, value: string): void => {
+  inputElement.value = value;
+  inputElement.dispatchEvent(new Event('input', { bubbles: true }));
+  inputElement.dispatchEvent(new Event('change', { bubbles: true }));
 };
 
 export default async function main(): Promise<void> {
@@ -138,15 +334,20 @@ export default async function main(): Promise<void> {
     inputElement: HTMLInputElement
   ): AutofillableInputElement => ({
     inputElement,
-    buttonSupport:
+    suggestion:
       options?.autofill.button === false
         ? undefined
-        : makeButtonSupport(inputElement),
+        : makeSuggestion(inputElement),
   });
 
   const autofillableInputElements = Array.from(emailInputElements).map(
     makeAutofillableInputElement
   );
+
+  const removeAutofillable = (item: AutofillableInputElement): void => {
+    item.suggestion?.destroy();
+    item.suggestion = undefined;
+  };
 
   const mutationCallback: MutationCallback = (mutations) => {
     mutations.forEach((mutation) => {
@@ -155,12 +356,15 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const addedElements = node.querySelectorAll<HTMLInputElement>(
-          EMAIL_INPUT_QUERY_STRING
+        const addedElements = Array.from(
+          node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
         );
+        if (node.matches(EMAIL_INPUT_QUERY_STRING)) {
+          addedElements.push(node as HTMLInputElement);
+        }
         addedElements.forEach((el) => {
-          const elementExists = autofillableInputElements.some((item) =>
-            el.isEqualNode(item.inputElement)
+          const elementExists = autofillableInputElements.some(
+            (item) => item.inputElement === el
           );
           if (!elementExists) {
             autofillableInputElements.push(makeAutofillableInputElement(el));
@@ -173,20 +377,20 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const removedElements = node.querySelectorAll<HTMLInputElement>(
-          EMAIL_INPUT_QUERY_STRING
+        const removedElements = Array.from(
+          node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
         );
+        if (node.matches(EMAIL_INPUT_QUERY_STRING)) {
+          removedElements.push(node as HTMLInputElement);
+        }
         removedElements.forEach((el) => {
-          const foundIndex = autofillableInputElements.findIndex((item) =>
-            el.isEqualNode(item.inputElement)
+          if (el.isConnected) return;
+          const foundIndex = autofillableInputElements.findIndex(
+            (item) => item.inputElement === el
           );
           if (foundIndex !== -1) {
-            const [{ inputElement, buttonSupport }] =
-              autofillableInputElements.splice(foundIndex, 1);
-
-            if (buttonSupport) {
-              removeButtonSupport(inputElement, buttonSupport);
-            }
+            const [removed] = autofillableInputElements.splice(foundIndex, 1);
+            removeAutofillable(removed);
           }
         });
       });
@@ -205,12 +409,9 @@ export default async function main(): Promise<void> {
 
     switch (message.type) {
       case MessageType.Autofill:
-        autofillableInputElements.forEach(({ inputElement, buttonSupport }) => {
-          inputElement.value = message.data as string;
-          inputElement.dispatchEvent(new Event('input', { bubbles: true }));
-          if (buttonSupport) {
-            removeButtonSupport(inputElement, buttonSupport);
-          }
+        autofillableInputElements.forEach((item) => {
+          fillInput(item.inputElement, message.data as string);
+          removeAutofillable(item);
         });
         break;
       case MessageType.GenerateResponse:
@@ -218,14 +419,13 @@ export default async function main(): Promise<void> {
           const { hme, elementId, error } =
             message.data as GenerationResponseData;
 
-          const element = document.getElementById(elementId);
-
-          if (!element || !(element instanceof HTMLButtonElement)) {
+          const suggestion = suggestionsById.get(elementId);
+          if (!suggestion) {
             break;
           }
 
           if (error) {
-            disableButton(element, 'cursor-not-allowed', error);
+            suggestion.setState({ kind: 'error', message: error });
             break;
           }
 
@@ -233,7 +433,7 @@ export default async function main(): Promise<void> {
             break;
           }
 
-          enableButton(element, 'cursor-pointer', hme);
+          suggestion.setState({ kind: 'ready', hme });
         }
         break;
       case MessageType.ReservationResponse:
@@ -241,14 +441,13 @@ export default async function main(): Promise<void> {
           const { hme, error, elementId } =
             message.data as ReservationResponseData;
 
-          const btnElement = document.getElementById(elementId);
-
-          if (!btnElement || !(btnElement instanceof HTMLButtonElement)) {
+          const suggestion = suggestionsById.get(elementId);
+          if (!suggestion) {
             break;
           }
 
           if (error) {
-            disableButton(btnElement, 'cursor-not-allowed', error);
+            suggestion.setState({ kind: 'error', message: error });
             break;
           }
 
@@ -257,20 +456,14 @@ export default async function main(): Promise<void> {
           }
 
           const found = autofillableInputElements.find(
-            (ael) => ael.buttonSupport?.btnElement.id === btnElement.id
+            (ael) => ael.suggestion?.id === elementId
           );
           if (!found) {
             break;
           }
 
-          const { inputElement, buttonSupport } = found;
-          inputElement.value = hme;
-          inputElement.dispatchEvent(new Event('input', { bubbles: true }));
-          inputElement.dispatchEvent(new Event('change', { bubbles: true }));
-
-          if (buttonSupport) {
-            removeButtonSupport(inputElement, buttonSupport);
-          }
+          fillInput(found.inputElement, hme);
+          removeAutofillable(found);
         }
         break;
       case MessageType.ActiveInputElementWrite:
@@ -283,21 +476,16 @@ export default async function main(): Promise<void> {
           const {
             data: { text, copyToClipboard },
           } = message as Message<ActiveInputElementWriteData>;
-          activeElement.value = text;
-          activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-          activeElement.dispatchEvent(new Event('change', { bubbles: true }));
+          fillInput(activeElement, text);
           if (copyToClipboard) {
             navigator.clipboard.writeText(text);
           }
 
-          // Remove button if it exists. This should rarely happen as context menu
-          // users are expected to have turned off button support.
-          const found = autofillableInputElements.find((ael) =>
-            ael.inputElement.isEqualNode(activeElement)
+          const found = autofillableInputElements.find(
+            (ael) => ael.inputElement === activeElement
           );
-          const buttonSupport = found?.buttonSupport;
-          if (buttonSupport) {
-            removeButtonSupport(activeElement, buttonSupport);
+          if (found) {
+            removeAutofillable(found);
           }
         }
         break;

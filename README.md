@@ -1,3 +1,7 @@
+![Before and after: the old full-width button squeezes the email box, the new card floats just below it](docs/before-after.png)
+
+> **This fork:** the Hide My Email suggestion is now a small floating card just below the email box. It never covers or squeezes the box, hides as soon as you type your own address, and closes with Escape, the X, or a click away. Press the down arrow to use the suggested address.
+
 # iCloud Hide My Email Browser Extension
 
 [![Tests Status](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/workflows/tests/badge.svg)](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/actions/workflows/tests.yml)
