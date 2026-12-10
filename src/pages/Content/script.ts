@@ -129,6 +129,7 @@ type Suggestion = {
   state: CardState;
   setState: (state: CardState) => void;
   show: () => void;
+  showIfFocused: () => void;
   hide: () => void;
   destroy: () => void;
 };
@@ -228,6 +229,9 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       window.addEventListener('scroll', schedulePosition, true);
       window.addEventListener('resize', schedulePosition);
     },
+    showIfFocused: () => {
+      if (document.activeElement === inputElement) suggestion.show();
+    },
     hide: () => {
       visible = false;
       host.style.display = 'none';
@@ -267,9 +271,11 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
 
   const onFocus = async () => {
     dismissed = false;
+    // Stay quiet until there is an address to offer: no loading or
+    // signed-out card on every email box.
+    suggestion.hide();
     suggestion.setState({ kind: 'loading' });
-    suggestion.show();
-    if (dismissed || inputElement.value.trim() !== '') return;
+    if (inputElement.value.trim() !== '') return;
     await browser.runtime.sendMessage({
       type: MessageType.GenerateRequest,
       data: id,
@@ -424,16 +430,14 @@ export default async function main(): Promise<void> {
             break;
           }
 
-          if (error) {
-            suggestion.setState({ kind: 'error', message: error });
-            break;
-          }
-
-          if (!hme) {
+          if (error || !hme) {
+            // Signed out or iCloud had a problem: say nothing on the page.
+            suggestion.hide();
             break;
           }
 
           suggestion.setState({ kind: 'ready', hme });
+          suggestion.showIfFocused();
         }
         break;
       case MessageType.ReservationResponse:
