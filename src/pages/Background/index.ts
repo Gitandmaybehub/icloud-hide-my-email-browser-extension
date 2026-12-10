@@ -21,8 +21,6 @@ import browser from 'webextension-polyfill';
 import {
   CONTEXT_MENU_ITEM_ID,
   LOADING_COPY,
-  NOTIFICATION_MESSAGE_COPY,
-  NOTIFICATION_TITLE_COPY,
   SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
 } from './constants';
@@ -51,12 +49,7 @@ const performDeauthSideEffects = () => {
     .catch(console.debug);
 };
 
-const performAuthSideEffects = (
-  client: ICloudClient,
-  options: { notification?: boolean } = {}
-) => {
-  const { notification = false } = options;
-
+const performAuthSideEffects = (client: ICloudClient) => {
   setBrowserStorageValue('clientState', {
     setupUrl: client.setupUrl,
     webservices: client.webservices,
@@ -68,17 +61,6 @@ const performAuthSideEffects = (
       enabled: true,
     })
     .catch(console.debug);
-
-  if (notification) {
-    browser.notifications
-      .create({
-        type: 'basic',
-        title: NOTIFICATION_TITLE_COPY,
-        message: NOTIFICATION_MESSAGE_COPY,
-        iconUrl: 'icon-128.png',
-      })
-      .catch(console.debug);
-  }
 };
 
 // ===== Message handling =====
@@ -296,7 +278,7 @@ browser.webRequest.onResponseStarted.addListener(
     const client = new ICloudClient(setupUrl);
     const isAuthenticated = await client.isAuthenticated();
     if (isAuthenticated) {
-      performAuthSideEffects(client, { notification: true });
+      performAuthSideEffects(client);
     }
   },
   {
@@ -337,21 +319,10 @@ browser.runtime.onInstalled.addListener(
       const client = await constructClient();
       const isAuthenticated = await client.isAuthenticated();
       if (isAuthenticated) {
-        performAuthSideEffects(client, { notification: true });
+        performAuthSideEffects(client);
       } else {
         performDeauthSideEffects();
       }
-    }
-  }
-);
-
-// Present the user with a getting-started guide.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    const userguideUrl = browser.runtime.getURL('userguide.html');
-
-    if (details.reason === 'install') {
-      chrome.tabs.create({ url: userguideUrl }).then(console.debug);
     }
   }
 );

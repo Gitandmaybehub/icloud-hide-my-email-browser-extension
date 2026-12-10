@@ -1,31 +1,5 @@
-@reference "tailwindcss";
-
 /*
-  TailwindCSS v3 compatibility: https://tailwindcss.com/docs/upgrade-guide#buttons-use-the-default-cursor 
+  The Hide My Email suggestion card styles itself inside its own shadow
+  root (see script.ts), so nothing here touches the page. This file stays
+  because the manifest lists contentScript.css.
 */
-@layer base {
-  button:not(:disabled),
-  [role='button']:not(:disabled) {
-    cursor: pointer;
-  }
-}
-
-.d1691f0f-b8f0-495e-9ffb-fe4e6f84b518-button {
-  @apply bg-sky-400 text-white w-full rounded p-2 my-1 font-sans font-medium;
-}
-
-.d1691f0f-b8f0-495e-9ffb-fe4e6f84b518-hover-button {
-  @apply hover:bg-sky-500;
-}
-
-.d1691f0f-b8f0-495e-9ffb-fe4e6f84b518-cursor-not-allowed {
-  @apply cursor-not-allowed;
-}
-
-.d1691f0f-b8f0-495e-9ffb-fe4e6f84b518-cursor-progress {
-  @apply cursor-progress;
-}
-
-.d1691f0f-b8f0-495e-9ffb-fe4e6f84b518-cursor-pointer {
-  @apply cursor-pointer;
-}
