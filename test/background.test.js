@@ -1,3 +1,4 @@
+/* eslint-env es2020 */
 // Tests for the background script. They load the real TypeScript source
 // with a fake `webextension-polyfill` and a fake `fetch`, so nothing talks
 // to a real browser or to iCloud.
@@ -203,4 +204,40 @@ test('a session iCloud rejects still signs the extension out', async () => {
 
   assert.equal(storage.clientState, undefined);
   assert.equal(sentToTabs[0].message.data.error, SIGNED_OUT_CTA_COPY);
+});
+
+const responseListener = (urlPart) =>
+  listeners.onResponseStarted.find(({ filter }) =>
+    filter.urls.some((u) => u.includes(urlPart))
+  ).fn;
+
+test('a failed icloud.com sign-out keeps the extension signed in', async () => {
+  await responseListener('/logout')({
+    statusCode: 500,
+    url: `${SETUP_URL}/logout`,
+  });
+
+  assert.deepEqual(storage.clientState, {
+    setupUrl: SETUP_URL,
+    webservices: WEBSERVICES,
+  });
+});
+
+test('a successful icloud.com sign-out signs the extension out', async () => {
+  await responseListener('/logout')({
+    statusCode: 200,
+    url: `${SETUP_URL}/logout`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(storage.clientState, undefined);
+});
+
+test('a failed icloud.com sign-in is not checked with iCloud', async () => {
+  await responseListener('/accountLogin')({
+    statusCode: 409,
+    url: `${SETUP_URL}/accountLogin`,
+  });
+
+  assert.equal(fetchedUrls.length, 0);
 });
