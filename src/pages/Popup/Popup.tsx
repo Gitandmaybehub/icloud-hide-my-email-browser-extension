@@ -804,9 +804,12 @@ const Popup = () => {
 
   useEffect(() => {
     const syncClientAuthState = async () => {
+      // undefined means iCloud could not be reached: keep the saved
+      // sign-in and let the screen show the connection error instead.
       const isAuthenticated =
-        clientState?.setupUrl !== undefined &&
-        (await new ICloudClient(clientState.setupUrl).isAuthenticated());
+        clientState?.setupUrl === undefined
+          ? false
+          : await new ICloudClient(clientState.setupUrl).checkAuthentication();
 
       if (isAuthenticated) {
         setState((prevState) =>
@@ -814,7 +817,7 @@ const Popup = () => {
             ? PopupState.Authenticated
             : prevState
         );
-      } else {
+      } else if (isAuthenticated === false) {
         setState(PopupState.SignedOut);
         setClientState(undefined);
         performDeauthSideEffects();

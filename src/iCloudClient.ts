@@ -1,4 +1,8 @@
-export class UnsuccessfulRequestError extends Error {}
+export class UnsuccessfulRequestError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 type ServiceName = 'premiummailsettings';
 
@@ -29,7 +33,8 @@ class ICloudClient {
 
     if (!response.ok) {
       throw new UnsuccessfulRequestError(
-        `Request to ${method} ${url} failed with status code ${response.status}`
+        `Request to ${method} ${url} failed with status code ${response.status}`,
+        response.status
       );
     }
 
@@ -44,11 +49,22 @@ class ICloudClient {
   }
 
   public async isAuthenticated(): Promise<boolean> {
+    return (await this.checkAuthentication()) === true;
+  }
+
+  // true: signed in. false: iCloud says the session is no longer valid.
+  // undefined: could not tell (offline, iCloud down or rate limiting), so
+  // callers should keep the saved sign-in instead of throwing it away.
+  public async checkAuthentication(): Promise<boolean | undefined> {
     try {
       await this.validateToken();
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      const status = e instanceof UnsuccessfulRequestError ? e.status : 0;
+      if (status && status >= 400 && status < 500 && status !== 429) {
+        return false;
+      }
+      return undefined;
     }
   }
 

@@ -88,10 +88,20 @@ Module._load = function (request, ...rest) {
   return originalLoad.call(this, request, ...rest);
 };
 
+// 'ok': iCloud answers normally. 'signedOut': iCloud says the session is
+// not valid. 'offline': iCloud cannot be reached at all.
+let icloud = 'ok';
+
 global.fetch = async (url) => {
   fetchedUrls.push(url);
+  if (icloud === 'offline') {
+    throw new TypeError('Failed to fetch');
+  }
   const json = (body) => ({ ok: true, status: 200, json: async () => body });
   if (url.endsWith('/validate')) {
+    if (icloud === 'signedOut') {
+      return { ok: false, status: 421, json: async () => ({}) };
+    }
     return json({ webservices: WEBSERVICES });
   }
   if (url.endsWith('/hme/generate')) {
@@ -105,6 +115,13 @@ global.fetch = async (url) => {
 
 const srcDir = path.join(__dirname, '..', 'src');
 const { MessageType } = require(path.join(srcDir, 'messages.ts'));
+const { default: ICloudClient } = require(path.join(srcDir, 'iCloudClient.ts'));
+const { SIGNED_OUT_CTA_COPY } = require(path.join(
+  srcDir,
+  'pages',
+  'Background',
+  'constants.ts'
+));
 require(path.join(srcDir, 'pages', 'Background', 'index.ts'));
 
 const onMessage = (message, sender) => listeners.onMessage[0](message, sender);
@@ -113,6 +130,7 @@ beforeEach(() => {
   sentToTabs.length = 0;
   fetchedUrls.length = 0;
   activeTabId = 99;
+  icloud = 'ok';
   storage = {
     clientState: { setupUrl: SETUP_URL, webservices: WEBSERVICES },
   };
@@ -144,4 +162,45 @@ test('a reserved address is sent back to the tab that asked for it', async () =>
   assert.equal(sentToTabs[0].tabId, 7);
   assert.equal(sentToTabs[0].message.type, MessageType.ReservationResponse);
   assert.equal(sentToTabs[0].message.data.hme, 'new@icloud.com');
+});
+
+test('checkAuthentication tells signed out apart from offline', async () => {
+  const client = new ICloudClient(SETUP_URL);
+
+  icloud = 'ok';
+  assert.equal(await client.checkAuthentication(), true);
+  icloud = 'signedOut';
+  assert.equal(await client.checkAuthentication(), false);
+  icloud = 'offline';
+  assert.equal(await client.checkAuthentication(), undefined);
+  assert.equal(await client.isAuthenticated(), false);
+});
+
+test('being offline does not throw away the saved iCloud sign-in', async () => {
+  icloud = 'offline';
+
+  await onMessage(
+    { type: MessageType.GenerateRequest, data: 'button-1' },
+    { tab: { id: 7 } }
+  );
+
+  assert.deepEqual(storage.clientState, {
+    setupUrl: SETUP_URL,
+    webservices: WEBSERVICES,
+  });
+  assert.equal(sentToTabs.length, 1);
+  assert.notEqual(sentToTabs[0].message.data.error, undefined);
+  assert.notEqual(sentToTabs[0].message.data.error, SIGNED_OUT_CTA_COPY);
+});
+
+test('a session iCloud rejects still signs the extension out', async () => {
+  icloud = 'signedOut';
+
+  await onMessage(
+    { type: MessageType.GenerateRequest, data: 'button-1' },
+    { tab: { id: 7 } }
+  );
+
+  assert.equal(storage.clientState, undefined);
+  assert.equal(sentToTabs[0].message.data.error, SIGNED_OUT_CTA_COPY);
 });

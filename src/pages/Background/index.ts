@@ -114,8 +114,8 @@ browser.runtime.onMessage.addListener(
             clientState.setupUrl,
             clientState.webservices
           );
-          const isClientAuthenticated = await client.isAuthenticated();
-          if (!isClientAuthenticated) {
+          const isClientAuthenticated = await client.checkAuthentication();
+          if (isClientAuthenticated === false) {
             await deauthCallback();
             break;
           }
@@ -182,10 +182,10 @@ const setupContextMenu = async () => {
     },
     async () => {
       const client = await constructClient();
-      const isAuthenticated = await client.isAuthenticated();
+      const isAuthenticated = await client.checkAuthentication();
       if (isAuthenticated) {
         performAuthSideEffects(client);
-      } else {
+      } else if (isAuthenticated === false) {
         performDeauthSideEffects();
       }
     }
@@ -249,9 +249,9 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
   const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
 
   const client = await constructClient();
-  const isClientAuthenticated = await client.isAuthenticated();
+  const isClientAuthenticated = await client.checkAuthentication();
 
-  if (!isClientAuthenticated) {
+  if (isClientAuthenticated === false || client.webservices === undefined) {
     sendMessageToTab(
       MessageType.ActiveInputElementWrite,
       {
@@ -341,10 +341,10 @@ browser.runtime.onInstalled.addListener(
   async (details: browser.Runtime.OnInstalledDetailsType) => {
     if (['install', 'update'].includes(details.reason)) {
       const client = await constructClient();
-      const isAuthenticated = await client.isAuthenticated();
+      const isAuthenticated = await client.checkAuthentication();
       if (isAuthenticated) {
         performAuthSideEffects(client, { notification: true });
-      } else {
+      } else if (isAuthenticated === false) {
         performDeauthSideEffects();
       }
     }
