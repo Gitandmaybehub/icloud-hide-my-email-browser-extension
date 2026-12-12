@@ -71,6 +71,7 @@ const SelectFwdToForm = () => {
   ) => {
     event.preventDefault();
     setIsSubmitting(true);
+    setUpdateFwdToError(undefined);
     if (clientState === undefined) {
       // Entering this branch of the control flow should not be possible
       // as the client state is validated prior to rendering the form that
