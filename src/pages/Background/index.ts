@@ -239,11 +239,19 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
-  sendMessageToTab(
-    MessageType.ActiveInputElementWrite,
-    { text: LOADING_COPY } as ActiveInputElementWriteData,
-    tab
-  );
+  try {
+    await sendMessageToTab(
+      MessageType.ActiveInputElementWrite,
+      { text: LOADING_COPY } as ActiveInputElementWriteData,
+      tab
+    );
+  } catch (e) {
+    // The page cannot receive the address (for example it was open before
+    // the extension was installed or reloaded). Stop before reserving one
+    // the person would never see.
+    console.debug('Cannot reach the tab', e);
+    return;
+  }
 
   const serializedUrl = info.pageUrl || tab?.url;
   const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
@@ -259,7 +267,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
         copyToClipboard: false,
       } as ActiveInputElementWriteData,
       tab
-    );
+    ).catch(console.debug);
     performDeauthSideEffects();
     return;
   }
@@ -281,7 +289,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
         copyToClipboard: false,
       } as ActiveInputElementWriteData,
       tab
-    );
+    ).catch(console.debug);
   }
 });
 

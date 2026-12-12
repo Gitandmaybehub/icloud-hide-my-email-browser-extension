@@ -34,11 +34,14 @@ const WEBSERVICES = {
 const listeners = {
   onMessage: [],
   onResponseStarted: [],
+  onContextMenuClicked: [],
 };
 const sentToTabs = [];
 const fetchedUrls = [];
 let storage = {};
 let activeTabId;
+// Tabs whose page cannot receive messages (no content script loaded).
+let deadTabIds = [];
 
 const fakeBrowser = {
   runtime: {
@@ -50,6 +53,9 @@ const fakeBrowser = {
   tabs: {
     query: async () => [{ id: activeTabId }],
     sendMessage: async (tabId, message) => {
+      if (deadTabIds.includes(tabId)) {
+        throw new Error('Could not establish connection.');
+      }
       sentToTabs.push({ tabId, message });
     },
   },
@@ -70,7 +76,9 @@ const fakeBrowser = {
   contextMenus: {
     create: () => undefined,
     update: async () => undefined,
-    onClicked: { addListener: () => undefined },
+    onClicked: {
+      addListener: (fn) => listeners.onContextMenuClicked.push(fn),
+    },
   },
   webRequest: {
     onResponseStarted: {
@@ -132,6 +140,7 @@ beforeEach(() => {
   fetchedUrls.length = 0;
   activeTabId = 99;
   icloud = 'ok';
+  deadTabIds = [];
   storage = {
     clientState: { setupUrl: SETUP_URL, webservices: WEBSERVICES },
   };
@@ -240,4 +249,32 @@ test('a failed icloud.com sign-in is not checked with iCloud', async () => {
   });
 
   assert.equal(fetchedUrls.length, 0);
+});
+
+const CONTEXT_MENU_ITEM_ID = 'test-extension-id/hme_generation_and_reservation';
+
+test('right-click fills the email box with a reserved address', async () => {
+  await listeners.onContextMenuClicked[0](
+    { menuItemId: CONTEXT_MENU_ITEM_ID, pageUrl: 'https://shop.com/signup' },
+    { id: 7, url: 'https://shop.com/signup' }
+  );
+
+  assert.ok(fetchedUrls.some((u) => u.endsWith('/hme/reserve')));
+  const last = sentToTabs[sentToTabs.length - 1];
+  assert.equal(last.tabId, 7);
+  assert.equal(last.message.data.text, 'new@icloud.com');
+});
+
+test('right-click does not reserve an address the page cannot receive', async () => {
+  deadTabIds = [7];
+
+  await listeners.onContextMenuClicked[0](
+    { menuItemId: CONTEXT_MENU_ITEM_ID, pageUrl: 'https://shop.com/signup' },
+    { id: 7, url: 'https://shop.com/signup' }
+  );
+
+  assert.equal(
+    fetchedUrls.some((u) => u.endsWith('/hme/reserve')),
+    false
+  );
 });
