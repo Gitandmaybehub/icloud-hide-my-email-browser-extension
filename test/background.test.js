@@ -1,0 +1,147 @@
+// Tests for the background script. They load the real TypeScript source
+// with a fake `webextension-polyfill` and a fake `fetch`, so nothing talks
+// to a real browser or to iCloud.
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+
+// Compile .ts files on the fly when they are required.
+require.extensions['.ts'] = (module, filename) => {
+  const source = fs.readFileSync(filename, 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+    fileName: filename,
+  });
+  module._compile(outputText, filename);
+};
+
+const SETUP_URL = 'https://setup.icloud.com/setup/ws/1';
+const WEBSERVICES = {
+  premiummailsettings: {
+    url: 'https://p1-maildomainws.icloud.com',
+    status: 'active',
+  },
+};
+
+const listeners = {
+  onMessage: [],
+  onResponseStarted: [],
+};
+const sentToTabs = [];
+const fetchedUrls = [];
+let storage = {};
+let activeTabId;
+
+const fakeBrowser = {
+  runtime: {
+    id: 'test-extension-id',
+    getURL: (p) => `chrome-extension://test-extension-id/${p}`,
+    onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
+    onInstalled: { addListener: () => undefined },
+  },
+  tabs: {
+    query: async () => [{ id: activeTabId }],
+    sendMessage: async (tabId, message) => {
+      sentToTabs.push({ tabId, message });
+    },
+  },
+  storage: {
+    local: {
+      get: async (key) => ({ [key]: storage[key] }),
+      set: async (items) => {
+        storage = { ...storage, ...items };
+      },
+      remove: async (key) => {
+        const next = { ...storage };
+        delete next[key];
+        storage = next;
+      },
+    },
+    onChanged: { addListener: () => undefined },
+  },
+  contextMenus: {
+    create: () => undefined,
+    update: async () => undefined,
+    onClicked: { addListener: () => undefined },
+  },
+  webRequest: {
+    onResponseStarted: {
+      addListener: (fn, filter) =>
+        listeners.onResponseStarted.push({ fn, filter }),
+    },
+  },
+  notifications: { create: async () => undefined },
+};
+
+const originalLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === 'webextension-polyfill') {
+    return fakeBrowser;
+  }
+  return originalLoad.call(this, request, ...rest);
+};
+
+global.fetch = async (url) => {
+  fetchedUrls.push(url);
+  const json = (body) => ({ ok: true, status: 200, json: async () => body });
+  if (url.endsWith('/validate')) {
+    return json({ webservices: WEBSERVICES });
+  }
+  if (url.endsWith('/hme/generate')) {
+    return json({ success: true, result: { hme: 'new@icloud.com' } });
+  }
+  if (url.endsWith('/hme/reserve')) {
+    return json({ success: true, result: { hme: { hme: 'new@icloud.com' } } });
+  }
+  return { ok: false, status: 404, json: async () => ({}) };
+};
+
+const srcDir = path.join(__dirname, '..', 'src');
+const { MessageType } = require(path.join(srcDir, 'messages.ts'));
+require(path.join(srcDir, 'pages', 'Background', 'index.ts'));
+
+const onMessage = (message, sender) => listeners.onMessage[0](message, sender);
+
+beforeEach(() => {
+  sentToTabs.length = 0;
+  fetchedUrls.length = 0;
+  activeTabId = 99;
+  storage = {
+    clientState: { setupUrl: SETUP_URL, webservices: WEBSERVICES },
+  };
+});
+
+test('a new address is sent back to the tab that asked for it', async () => {
+  // The person asked from tab 7 but has since switched to tab 99.
+  await onMessage(
+    { type: MessageType.GenerateRequest, data: 'button-1' },
+    { tab: { id: 7 } }
+  );
+
+  assert.equal(sentToTabs.length, 1);
+  assert.equal(sentToTabs[0].tabId, 7);
+  assert.equal(sentToTabs[0].message.type, MessageType.GenerateResponse);
+  assert.equal(sentToTabs[0].message.data.hme, 'new@icloud.com');
+});
+
+test('a reserved address is sent back to the tab that asked for it', async () => {
+  await onMessage(
+    {
+      type: MessageType.ReservationRequest,
+      data: { hme: 'new@icloud.com', label: 'shop.com', elementId: 'b-1' },
+    },
+    { tab: { id: 7 } }
+  );
+
+  assert.equal(sentToTabs.length, 1);
+  assert.equal(sentToTabs[0].tabId, 7);
+  assert.equal(sentToTabs[0].message.type, MessageType.ReservationResponse);
+  assert.equal(sentToTabs[0].message.data.hme, 'new@icloud.com');
+});

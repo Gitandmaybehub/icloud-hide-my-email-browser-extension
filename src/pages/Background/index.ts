@@ -83,81 +83,87 @@ const performAuthSideEffects = (
 
 // ===== Message handling =====
 
-browser.runtime.onMessage.addListener(async (uncastedMessage: unknown) => {
-  const message = uncastedMessage as Message<unknown>;
+browser.runtime.onMessage.addListener(
+  async (uncastedMessage: unknown, sender: browser.Runtime.MessageSender) => {
+    const message = uncastedMessage as Message<unknown>;
+    // Reply to the tab that asked, not whichever tab is active by the time
+    // iCloud answers. Otherwise switching tabs mid-request loses the reply.
+    const reply = (type: MessageType, data: unknown) =>
+      sendMessageToTab(type, data, sender.tab);
 
-  switch (message.type) {
-    case MessageType.GenerateRequest:
-      {
-        const deauthCallback = async () => {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: SIGNED_OUT_CTA_COPY,
-            elementId,
-          });
-          performDeauthSideEffects();
-        };
+    switch (message.type) {
+      case MessageType.GenerateRequest:
+        {
+          const deauthCallback = async () => {
+            await reply(MessageType.GenerateResponse, {
+              error: SIGNED_OUT_CTA_COPY,
+              elementId,
+            });
+            performDeauthSideEffects();
+          };
 
-        const elementId = message.data;
+          const elementId = message.data;
 
-        const clientState = await getBrowserStorageValue('clientState');
-        if (clientState === undefined) {
-          await deauthCallback();
-          break;
+          const clientState = await getBrowserStorageValue('clientState');
+          if (clientState === undefined) {
+            await deauthCallback();
+            break;
+          }
+
+          const client = new ICloudClient(
+            clientState.setupUrl,
+            clientState.webservices
+          );
+          const isClientAuthenticated = await client.isAuthenticated();
+          if (!isClientAuthenticated) {
+            await deauthCallback();
+            break;
+          }
+
+          try {
+            const pms = new PremiumMailSettings(client);
+            const hme = await pms.generateHme();
+            await reply(MessageType.GenerateResponse, {
+              hme,
+              elementId,
+            });
+          } catch (e) {
+            await reply(MessageType.GenerateResponse, {
+              error: e.toString(),
+              elementId,
+            });
+          }
         }
-
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices
-        );
-        const isClientAuthenticated = await client.isAuthenticated();
-        if (!isClientAuthenticated) {
-          await deauthCallback();
-          break;
+        break;
+      case MessageType.ReservationRequest:
+        {
+          const { hme, label, elementId } =
+            message.data as ReservationRequestData;
+          const client = await constructClient();
+          // Given that the reservation step happens shortly after
+          // the generation step, it is safe to assume that the client's
+          // auth state has been recently validated. Hence, we are
+          // skipping token validation.
+          try {
+            const pms = new PremiumMailSettings(client);
+            await pms.reserveHme(hme, label);
+            await reply(MessageType.ReservationResponse, {
+              hme,
+              elementId,
+            });
+          } catch (e) {
+            await reply(MessageType.ReservationResponse, {
+              error: e.toString(),
+              elementId,
+            });
+          }
         }
-
-        try {
-          const pms = new PremiumMailSettings(client);
-          const hme = await pms.generateHme();
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            hme,
-            elementId,
-          });
-        } catch (e) {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    case MessageType.ReservationRequest:
-      {
-        const { hme, label, elementId } =
-          message.data as ReservationRequestData;
-        const client = await constructClient();
-        // Given that the reservation step happens shortly after
-        // the generation step, it is safe to assume that the client's
-        // auth state has been recently validated. Hence, we are
-        // skipping token validation.
-        try {
-          const pms = new PremiumMailSettings(client);
-          await pms.reserveHme(hme, label);
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            hme,
-            elementId,
-          });
-        } catch (e) {
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    default:
-      break;
+        break;
+      default:
+        break;
+    }
   }
-});
+);
 
 // ===== Context menu =====
 
