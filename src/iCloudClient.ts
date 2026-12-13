@@ -149,11 +149,14 @@ export class PremiumMailSettings {
   }
 
   async listHme(): Promise<ListHmeResult> {
-    const { result } = (await this.client.request(
+    const response = (await this.client.request(
       'GET',
       `${this.v2BaseUrl}/hme/list`
     )) as PremiumMailSettingsResponse<ListHmeResult>;
-    return result;
+    if (response.success === false || !response.result) {
+      throw new Error(response.error?.errorMessage);
+    }
+    return response.result;
   }
 
   async generateHme(): Promise<string> {

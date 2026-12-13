@@ -352,3 +352,16 @@ test('right-click skips frames and requires an explicit writable input reply', a
   }
   assert.equal(fetchedUrls.length, 0);
 });
+
+test('list errors preserve the reason returned by iCloud', async () => {
+  const { PremiumMailSettings } = require('../src/iCloudClient.ts');
+  const client = new ICloudClient(SETUP_URL, WEBSERVICES);
+  client.request = async () => ({
+    success: false,
+    error: { errorMessage: 'List unavailable' },
+  });
+  await assert.rejects(
+    new PremiumMailSettings(client).listHme(),
+    /List unavailable/
+  );
+});
