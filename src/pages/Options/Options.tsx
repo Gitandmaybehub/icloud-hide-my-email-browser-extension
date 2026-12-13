@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import './Options.css';
 import { useBrowserStorageState } from '../../hooks';
 import ICloudClient, { PremiumMailSettings } from '../../iCloudClient';
 import {
