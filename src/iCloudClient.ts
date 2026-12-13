@@ -38,6 +38,10 @@ class ICloudClient {
       );
     }
 
+    if (url === `${this.setupUrl}/logout`) {
+      const body = await response.text();
+      return body.trim() ? JSON.parse(body) : undefined;
+    }
     return await response.json();
   }
 
@@ -96,12 +100,15 @@ class ICloudClient {
     options: { trust: boolean } = { trust: false }
   ): Promise<void> {
     const { trust } = options;
-    await this.request('POST', `${this.setupUrl}/logout`, {
+    const result = (await this.request('POST', `${this.setupUrl}/logout`, {
       data: {
         trustBrowsers: trust,
         allBrowsers: trust,
       },
-    }).catch(console.debug);
+    })) as { success?: boolean; error?: { errorMessage?: string } } | undefined;
+    if (result?.success === false || result?.error) {
+      throw new Error(result.error?.errorMessage || 'Sign out');
+    }
   }
 }
 

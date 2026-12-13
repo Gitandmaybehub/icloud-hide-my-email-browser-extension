@@ -374,3 +374,18 @@ test('only a new install opens the guide through the browser wrapper', async () 
   }
   assert.deepEqual(opened, [fakeBrowser.runtime.getURL('userguide.html')]);
 });
+
+test('sign out reports connection and service failures but accepts an empty success', async () => {
+  const client = new ICloudClient(SETUP_URL);
+  icloud = 'offline';
+  await assert.rejects(client.signOut(), /Failed to fetch/);
+  icloud = 'ok';
+  await assert.rejects(client.signOut(), { status: 404 });
+  client.request = async () => ({
+    success: false,
+    error: { errorMessage: 'Still active' },
+  });
+  await assert.rejects(client.signOut(), /Still active/);
+  client.request = async () => undefined;
+  await client.signOut();
+});

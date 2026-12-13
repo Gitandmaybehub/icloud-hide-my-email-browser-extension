@@ -38,7 +38,7 @@ import {
   TitledComponent,
   Link,
 } from '../../commonComponents';
-import { setBrowserStorageValue, Store } from '../../storage';
+import { Store } from '../../storage';
 
 import browser from 'webextension-polyfill';
 import Fuse from 'fuse.js';
@@ -212,19 +212,29 @@ const SignOutButton = (props: {
   callback: TransitionCallback<'SIGN_OUT'>;
   client: ICloudClient;
 }) => {
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
   return (
-    <FooterButton
-      className="text-sky-400 hover:text-sky-500 focus:outline-sky-400"
-      onClick={async () => {
-        await props.client.signOut();
-        // TODO: call the react state setter instead
-        setBrowserStorageValue('clientState', undefined);
-        performDeauthSideEffects();
-        props.callback('SIGN_OUT');
-      }}
-      label="Sign out"
-      icon={faSignOut}
-    />
+    <>
+      <FooterButton
+        disabled={pending}
+        onClick={async () => {
+          setError(undefined);
+          setPending(true);
+          try {
+            await props.client.signOut();
+            performDeauthSideEffects();
+            props.callback('SIGN_OUT');
+          } catch (e) {
+            setError(e.toString());
+            setPending(false);
+          }
+        }}
+        label="Sign out"
+        icon={faSignOut}
+      />
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+    </>
   );
 };
 
@@ -851,7 +861,14 @@ const Popup = () => {
         ) : connectionError ? (
           <ErrorMessage>{connectionError}</ErrorMessage>
         ) : (
-          transitionToNextStateElement(state, setState, clientState)
+          transitionToNextStateElement(
+            state,
+            (next) => {
+              setState(next);
+              if (next === PopupState.SignedOut) setClientState(undefined);
+            },
+            clientState
+          )
         )}
       </div>
     </div>
