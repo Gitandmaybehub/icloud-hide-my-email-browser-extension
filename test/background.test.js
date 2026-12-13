@@ -413,3 +413,18 @@ test('reservation uses the service refreshed during generation', async () => {
     )
   );
 });
+
+test('logout headers alone cannot clear the popup session before it reads the result', async () => {
+  const logout = responseListener('/logout');
+  await logout({
+    statusCode: 200,
+    initiator: fakeBrowser.runtime.getURL('').slice(0, -1),
+  });
+  await logout({
+    statusCode: 200,
+    originUrl: fakeBrowser.runtime.getURL('popup.html'),
+  });
+  assert.ok(storage.clientState);
+  await logout({ statusCode: 200, initiator: 'https://www.icloud.com' });
+  assert.equal(storage.clientState, undefined);
+});

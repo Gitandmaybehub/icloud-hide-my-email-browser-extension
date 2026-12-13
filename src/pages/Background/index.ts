@@ -340,6 +340,15 @@ browser.webRequest.onResponseStarted.addListener(
 // perform various side effects (e.g. disabling the context menu item)
 browser.webRequest.onResponseStarted.addListener(
   async (details: browser.WebRequest.OnResponseStartedDetailsType) => {
+    // The popup checks the logout response body, which can still report
+    // failure after the headers arrive. Only mirror external sign-outs here.
+    const origin = details.initiator || details.originUrl;
+    const extension = browser.runtime.getURL('');
+    if (
+      origin &&
+      (origin === extension.slice(0, -1) || origin.startsWith(extension))
+    )
+      return;
     const { statusCode } = details;
     if (statusCode < 200 || statusCode > 299) {
       console.debug('Request failed', details);
