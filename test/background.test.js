@@ -16,6 +16,7 @@ require.extensions['.ts'] = (module, filename) => {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2020,
+      jsx: ts.JsxEmit.React,
       esModuleInterop: true,
     },
     fileName: filename,
@@ -427,4 +428,79 @@ test('logout headers alone cannot clear the popup session before it reads the re
   assert.ok(storage.clientState);
   await logout({ statusCode: 200, initiator: 'https://www.icloud.com' });
   assert.equal(storage.clientState, undefined);
+});
+
+test('Forward To retries clear the old error and submit to the refreshed service', async (t) => {
+  // Exercise the form handlers with local state and no browser or live account.
+  require.extensions['.tsx'] = require.extensions['.ts'];
+  const React = require('react');
+  const hooks = require('../src/hooks.ts');
+  t.mock.method(hooks, 'useBrowserStorageState', () => [
+    { setupUrl: SETUP_URL },
+    undefined,
+    false,
+  ]);
+  const values = [];
+  let cursor = 0;
+  let effect;
+  t.mock.method(React, 'useEffect', (fn) => {
+    effect = fn;
+  });
+  t.mock.method(React, 'useState', (initial) => {
+    const index = cursor++;
+    if (!(index in values)) values[index] = initial;
+    return [
+      values[index],
+      (next) => {
+        values[index] = typeof next === 'function' ? next(values[index]) : next;
+      },
+    ];
+  });
+  const requests = [];
+  let success = false;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith('/validate'))
+      return { ok: true, json: async () => ({ webservices: WEBSERVICES }) };
+    if (url.endsWith('/hme/list'))
+      return {
+        ok: true,
+        json: async () => ({
+          success: true,
+          result: {
+            forwardToEmails: ['a@example.com', 'b@example.com'],
+            selectedForwardTo: 'a@example.com',
+          },
+        }),
+      };
+    return { ok: true, json: async () => ({ success }) };
+  });
+  const Options = require('../src/pages/Options/Options.tsx').default;
+  const section = Options().props.children.props.children.find(
+    (child) => child.props.children[1].type.name === 'SelectFwdToForm'
+  );
+  const render = () => {
+    cursor = 0;
+    return section.props.children[1].type().props;
+  };
+  render();
+  effect();
+  await new Promise((resolve) => setImmediate(resolve));
+  const radios = render().children[0].map((row) => row.props.children[0].props);
+  assert.equal(radios[0].name, radios[1].name);
+  radios[1].onChange();
+  const event = { preventDefault() {} };
+  await render().onSubmit(event);
+  assert.ok(render().children.at(-1));
+  success = true;
+  await render().onSubmit(event);
+  assert.equal(render().children.at(-1), undefined);
+  assert.equal(
+    requests.at(-1).url,
+    `${WEBSERVICES.premiummailsettings.url}/v1/hme/updateForwardTo`
+  );
+  assert.equal(
+    JSON.parse(requests.at(-1).options.body).forwardToEmail,
+    'b@example.com'
+  );
 });
