@@ -278,3 +278,24 @@ test('right-click does not reserve an address the page cannot receive', async ()
     false
   );
 });
+
+test('right-click keeps the filled address when clipboard access is unavailable', async () => {
+  require.extensions['.css'] = () => undefined;
+  global.HTMLInputElement = class {
+    dispatchEvent() {}
+  };
+  global.document = {
+    querySelectorAll: () => [],
+    activeElement: new global.HTMLInputElement(),
+  };
+  global.MutationObserver = class {
+    observe() {}
+  };
+  await require('../src/pages/Content/script.ts').default();
+  const write = listeners.onMessage.at(-1);
+  await write({
+    type: MessageType.ActiveInputElementWrite,
+    data: { text: 'new@icloud.com', copyToClipboard: true },
+  });
+  assert.equal(global.document.activeElement.value, 'new@icloud.com');
+});
