@@ -802,38 +802,43 @@ const Popup = () => {
     useBrowserStorageState('clientState', undefined);
   const [clientAuthStateSynced, setClientAuthStateSynced] = useState(false);
 
+  const [connectionError, setConnectionError] = useState<string>();
   useEffect(() => {
     const syncClientAuthState = async () => {
-      // undefined means iCloud could not be reached: keep the saved
-      // sign-in and let the screen show the connection error instead.
-      const isAuthenticated =
-        clientState?.setupUrl === undefined
-          ? false
-          : await new ICloudClient(clientState.setupUrl).checkAuthentication();
-
-      if (isAuthenticated) {
-        setState((prevState) =>
-          prevState === PopupState.SignedOut
-            ? PopupState.Authenticated
-            : prevState
-        );
-      } else if (isAuthenticated === false) {
-        setState(PopupState.SignedOut);
-        setClientState(undefined);
-        performDeauthSideEffects();
+      const client = clientState && constructClient(clientState);
+      try {
+        if (client && (await client.validateSession())) {
+          if (!isEqual(client.webservices, clientState?.webservices)) {
+            setClientState({
+              setupUrl: client.setupUrl,
+              webservices: client.webservices,
+            });
+          }
+          setState((prevState) =>
+            prevState === PopupState.SignedOut
+              ? PopupState.Authenticated
+              : prevState
+          );
+        } else {
+          setState(PopupState.SignedOut);
+          setClientState(undefined);
+          performDeauthSideEffects();
+        }
+      } catch (e) {
+        setConnectionError(e.toString());
       }
-
       setClientAuthStateSynced(true);
     };
 
-    if (!isClientStateLoading && !clientAuthStateSynced) {
+    if (!isStateLoading && !isClientStateLoading && !clientAuthStateSynced) {
       syncClientAuthState();
     }
   }, [
     setState,
     setClientState,
     clientAuthStateSynced,
-    clientState?.setupUrl,
+    clientState,
+    isStateLoading,
     isClientStateLoading,
   ]);
 
@@ -842,6 +847,8 @@ const Popup = () => {
       <div className="max-w-md w-full">
         {isStateLoading || !clientAuthStateSynced ? (
           <Spinner />
+        ) : connectionError ? (
+          <ErrorMessage>{connectionError}</ErrorMessage>
         ) : (
           transitionToNextStateElement(state, setState, clientState)
         )}

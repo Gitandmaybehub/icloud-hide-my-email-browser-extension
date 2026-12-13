@@ -187,6 +187,14 @@ const setupContextMenu = async () => {
         performAuthSideEffects(client);
       } else if (isAuthenticated === false) {
         performDeauthSideEffects();
+      } else {
+        const saved = await getBrowserStorageValue('clientState');
+        await browser.contextMenus
+          .update(CONTEXT_MENU_ITEM_ID, {
+            title: saved ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
+            enabled: !!saved,
+          })
+          .catch(console.debug);
       }
     }
   );
@@ -259,7 +267,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
   const client = await constructClient();
   const isClientAuthenticated = await client.checkAuthentication();
 
-  if (isClientAuthenticated === false || client.webservices === undefined) {
+  if (isClientAuthenticated === false) {
     sendMessageToTab(
       MessageType.ActiveInputElementWrite,
       {

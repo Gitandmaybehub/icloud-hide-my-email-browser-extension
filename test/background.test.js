@@ -33,11 +33,13 @@ const WEBSERVICES = {
 
 const listeners = {
   onMessage: [],
+  onInstalled: [],
   onResponseStarted: [],
   onContextMenuClicked: [],
 };
 const sentToTabs = [];
 const fetchedUrls = [];
+let menu;
 let storage = {};
 let activeTabId;
 // Tabs whose page cannot receive messages (no content script loaded).
@@ -48,7 +50,7 @@ const fakeBrowser = {
     id: 'test-extension-id',
     getURL: (p) => `chrome-extension://test-extension-id/${p}`,
     onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
-    onInstalled: { addListener: () => undefined },
+    onInstalled: { addListener: (fn) => listeners.onInstalled.push(fn) },
   },
   tabs: {
     query: async () => [{ id: activeTabId }],
@@ -74,8 +76,13 @@ const fakeBrowser = {
     onChanged: { addListener: () => undefined },
   },
   contextMenus: {
-    create: () => undefined,
-    update: async () => undefined,
+    create: (item, callback) => {
+      menu = item;
+      callback();
+    },
+    update: async (id, changes) => {
+      menu = { ...menu, ...changes };
+    },
     onClicked: {
       addListener: (fn) => listeners.onContextMenuClicked.push(fn),
     },
@@ -108,6 +115,7 @@ global.fetch = async (url) => {
   }
   const json = (body) => ({ ok: true, status: 200, json: async () => body });
   if (url.endsWith('/validate')) {
+    if (typeof icloud === 'number') return { ok: false, status: icloud };
     if (icloud === 'signedOut') {
       return { ok: false, status: 421, json: async () => ({}) };
     }
@@ -298,4 +306,24 @@ test('right-click keeps the filled address when clipboard access is unavailable'
     data: { text: 'new@icloud.com', copyToClipboard: true },
   });
   assert.equal(global.document.activeElement.value, 'new@icloud.com');
+});
+
+test('an offline update leaves the saved right-click action usable after recovery', async () => {
+  icloud = 'offline';
+  await Promise.all(
+    listeners.onInstalled.map((fn) => fn({ reason: 'update' }))
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(menu.enabled, true);
+  icloud = 'ok';
+  await listeners.onContextMenuClicked[0]({ menuItemId: menu.id }, { id: 7 });
+  assert.equal(sentToTabs.at(-1).message.data.text, 'new@icloud.com');
+});
+
+test('timeouts, throttling and server errors do not expire the session', async () => {
+  const client = new ICloudClient(SETUP_URL);
+  for (icloud of [408, 429, 503]) {
+    assert.equal(await client.checkAuthentication(), undefined);
+    await assert.rejects(client.validateSession(), { status: icloud });
+  }
 });

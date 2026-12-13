@@ -56,15 +56,26 @@ class ICloudClient {
   // undefined: could not tell (offline, iCloud down or rate limiting), so
   // callers should keep the saved sign-in instead of throwing it away.
   public async checkAuthentication(): Promise<boolean | undefined> {
+    return this.validateSession().catch(() => undefined);
+  }
+
+  // Screens need the original connection error to display to the user.
+  public async validateSession(): Promise<boolean> {
     try {
       await this.validateToken();
       return true;
     } catch (e) {
       const status = e instanceof UnsuccessfulRequestError ? e.status : 0;
-      if (status && status >= 400 && status < 500 && status !== 429) {
+      if (
+        status &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408 &&
+        status !== 429
+      ) {
         return false;
       }
-      return undefined;
+      throw e;
     }
   }
 
