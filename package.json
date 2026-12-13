@@ -15,6 +15,7 @@
     "build:firefox": "FIREFOX=true node utils/build.js",
     "start": "node utils/webserver.js",
     "start:firefox": "FIREFOX=true node utils/webserver.js",
+    "test": "node --test test/",
     "lint": "eslint .",
     "prettier": "prettier --write '**/*.{js,jsx,ts,tsx,json,css,scss,md,eslintrc}'",
     "prettier:check": "prettier --check '**/*.{js,jsx,ts,tsx,json,css,scss,md,eslintrc}'"
