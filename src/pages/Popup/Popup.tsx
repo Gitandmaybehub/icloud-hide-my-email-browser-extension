@@ -591,7 +591,7 @@ const HmeManager = (props: {
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
   const [hmeEmailsError, setHmeEmailsError] = useState<string>();
   const [isFetching, setIsFetching] = useState(true);
-  const [selectedHmeIdx, setSelectedHmeIdx] = useState(0);
+  const [requestedHmeIdx, setSelectedHmeIdx] = useState(0);
   const [searchPrompt, setSearchPrompt] = useState<string>();
 
   useEffect(() => {
@@ -633,9 +633,10 @@ const HmeManager = (props: {
     const hmeEmails =
       searchHmeEmails(searchPrompt || '', fetchedHmeEmails) || fetchedHmeEmails;
 
-    if (selectedHmeIdx >= hmeEmails.length) {
-      setSelectedHmeIdx(hmeEmails.length - 1);
-    }
+    const selectedHmeIdx = Math.min(
+      requestedHmeIdx,
+      Math.max(0, hmeEmails.length - 1)
+    );
 
     const selectedHmeEmail = hmeEmails[selectedHmeIdx];
 
