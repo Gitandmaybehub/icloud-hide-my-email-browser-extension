@@ -23,8 +23,10 @@ const SelectFwdToForm = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
-  const [clientState, setClientState, isClientStateLoading] =
-    useBrowserStorageState('clientState', undefined);
+  const [clientState, , isClientStateLoading] = useBrowserStorageState(
+    'clientState',
+    undefined
+  );
 
   useEffect(() => {
     const fetchHmeList = async () => {
@@ -64,7 +66,7 @@ const SelectFwdToForm = () => {
     if (!isClientStateLoading) {
       fetchHmeList();
     }
-  }, [setClientState, clientState?.setupUrl, isClientStateLoading]);
+  }, [clientState?.setupUrl, isClientStateLoading]);
 
   const onSelectedFwdToSubmit = async (
     event: React.FormEvent<HTMLFormElement>
