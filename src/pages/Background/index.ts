@@ -18,6 +18,7 @@ import {
   sendMessageToTab,
 } from '../../messages';
 import browser from 'webextension-polyfill';
+import isEqual from 'lodash.isequal';
 import {
   CONTEXT_MENU_ITEM_ID,
   LOADING_COPY,
@@ -69,16 +70,18 @@ const performAuthSideEffects = (
     })
     .catch(console.debug);
 
-  if (notification) {
-    browser.notifications
-      .create({
-        type: 'basic',
-        title: NOTIFICATION_TITLE_COPY,
-        message: NOTIFICATION_MESSAGE_COPY,
-        iconUrl: 'icon-128.png',
-      })
-      .catch(console.debug);
-  }
+  if (notification) notifyReady();
+};
+
+const notifyReady = () => {
+  browser.notifications
+    .create({
+      type: 'basic',
+      title: NOTIFICATION_TITLE_COPY,
+      message: NOTIFICATION_MESSAGE_COPY,
+      iconUrl: 'icon-128.png',
+    })
+    .catch(console.debug);
 };
 
 // ===== Message handling =====
@@ -89,7 +92,7 @@ browser.runtime.onMessage.addListener(
     // Reply to the tab that asked, not whichever tab is active by the time
     // iCloud answers. Otherwise switching tabs mid-request loses the reply.
     const reply = (type: MessageType, data: unknown) =>
-      sendMessageToTab(type, data, sender.tab);
+      sendMessageToTab(type, data, sender.tab).catch(console.debug);
 
     switch (message.type) {
       case MessageType.GenerateRequest:
@@ -122,6 +125,16 @@ browser.runtime.onMessage.addListener(
 
           try {
             const pms = new PremiumMailSettings(client);
+            if (
+              isClientAuthenticated &&
+              !isEqual(client.webservices, clientState.webservices) &&
+              isEqual(await getBrowserStorageValue('clientState'), clientState)
+            ) {
+              await setBrowserStorageValue('clientState', {
+                ...clientState,
+                webservices: client.webservices,
+              });
+            }
             const hme = await pms.generateHme();
             await reply(MessageType.GenerateResponse, {
               hme,
@@ -172,43 +185,35 @@ const setupContextMenu = async () => {
     (await getBrowserStorageValue('iCloudHmeOptions')) ||
     DEFAULT_STORE.iCloudHmeOptions;
 
-  browser.contextMenus.create(
-    {
-      id: CONTEXT_MENU_ITEM_ID,
-      title: LOADING_COPY,
-      contexts: ['editable'],
-      enabled: false,
-      visible: options.autofill.contextMenu,
-    },
-    async () => {
-      const client = await constructClient();
-      const isAuthenticated = await client.checkAuthentication();
-      if (isAuthenticated) {
-        performAuthSideEffects(client);
-      } else if (isAuthenticated === false) {
-        performDeauthSideEffects();
-      } else {
-        const saved = await getBrowserStorageValue('clientState');
-        await browser.contextMenus
-          .update(CONTEXT_MENU_ITEM_ID, {
-            title: saved ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
-            enabled: !!saved,
-          })
-          .catch(console.debug);
-      }
-    }
-  );
+  await new Promise<void>((resolve) => {
+    browser.contextMenus.create(
+      {
+        id: CONTEXT_MENU_ITEM_ID,
+        title: LOADING_COPY,
+        contexts: ['editable'],
+        enabled: false,
+        visible: options.autofill.contextMenu,
+      },
+      resolve
+    );
+  });
+  const client = await constructClient();
+  const isAuthenticated = await client.checkAuthentication();
+  if (isAuthenticated) {
+    performAuthSideEffects(client);
+  } else if (isAuthenticated === false) {
+    performDeauthSideEffects();
+  } else {
+    const saved = await getBrowserStorageValue('clientState');
+    await browser.contextMenus
+      .update(CONTEXT_MENU_ITEM_ID, {
+        title: saved ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
+        enabled: !!saved,
+      })
+      .catch(console.debug);
+  }
+  return isAuthenticated;
 };
-
-// At any given time, there should be 1 created context menu item. We want to prevent
-// the creation of multiple items that serve the same purpose (i.e. the context menu having multiple
-// "Generate and reserve Hide My Email address" rows). We also want to prevent the lack of creation of one.
-// Chromium persists the context menu state across browser restarts. Hence in Chromium, the context menu item is
-// created once in the lifecycle of the extenstion's installation.
-// On Firefox though, the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user exits their browser session. For this reason, on Firefox, we create the context
-// menu item each time the background script is loaded.
-browser.runtime.onInstalled.addListener(setupContextMenu);
 
 type OptionsStorageChange = {
   [K in keyof browser.Storage.StorageChange]: browser.Storage.StorageChange[K] extends unknown
@@ -351,22 +356,12 @@ browser.webRequest.onResponseStarted.addListener(
 
 // ===== Post installation hooks =====
 
-// Sync the extension with the authentication state of the browser.
-// If the user is already authenticated, they should not need to
-// log out and log back in in order to get the extension working.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    if (['install', 'update'].includes(details.reason)) {
-      const client = await constructClient();
-      const isAuthenticated = await client.checkAuthentication();
-      if (isAuthenticated) {
-        performAuthSideEffects(client, { notification: true });
-      } else if (isAuthenticated === false) {
-        performDeauthSideEffects();
-      }
-    }
-  }
-);
+// Firefox recreates menus on every startup. Reuse that check on install.
+const startupMenu = isFirefox ? setupContextMenu() : undefined;
+browser.runtime.onInstalled.addListener(async ({ reason }) => {
+  const authenticated = await (startupMenu ?? setupContextMenu());
+  if (authenticated && ['install', 'update'].includes(reason)) notifyReady();
+});
 
 // Present the user with a getting-started guide.
 browser.runtime.onInstalled.addListener(
@@ -378,10 +373,3 @@ browser.runtime.onInstalled.addListener(
     }
   }
 );
-
-// On Firefox the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user quits their browser. Hence on Firefox, we create the context
-// menu item each time the background script is loaded.
-if (isFirefox) {
-  setupContextMenu();
-}

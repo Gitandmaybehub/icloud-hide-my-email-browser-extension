@@ -328,7 +328,10 @@ test('an offline update leaves the saved right-click action usable after recover
   await Promise.all(
     listeners.onInstalled.map((fn) => fn({ reason: 'update' }))
   );
-  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    fetchedUrls.filter((url) => url.endsWith('/validate')).length,
+    1
+  );
   assert.equal(menu.enabled, true);
   icloud = 'ok';
   await listeners.onContextMenuClicked[0]({ menuItemId: menu.id }, { id: 7 });
@@ -388,4 +391,25 @@ test('sign out reports connection and service failures but accepts an empty succ
   await assert.rejects(client.signOut(), /Still active/);
   client.request = async () => undefined;
   await client.signOut();
+});
+
+test('reservation uses the service refreshed during generation', async () => {
+  storage.clientState.webservices = undefined;
+  const sender = { tab: { id: 7 } };
+  await onMessage(
+    { type: MessageType.GenerateRequest, data: 'button-1' },
+    sender
+  );
+  await onMessage(
+    {
+      type: MessageType.ReservationRequest,
+      data: { hme: 'new@icloud.com', label: 'shop.com', elementId: 'button-1' },
+    },
+    sender
+  );
+  assert.ok(
+    fetchedUrls.includes(
+      `${WEBSERVICES.premiummailsettings.url}/v1/hme/reserve`
+    )
+  );
 });

@@ -141,12 +141,18 @@ const SignInInstructions = () => {
 };
 
 const ReservationResult = (props: { hme: HmeEmail }) => {
+  const [error, setError] = useState<string>();
   const onCopyToClipboardClick = async () => {
     await navigator.clipboard.writeText(props.hme.hme);
   };
 
   const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    setError(undefined);
+    try {
+      await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    } catch (e) {
+      setError(e.toString());
+    }
   };
 
   const btnClassName =
@@ -160,6 +166,7 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
       <p>
         <strong>{props.hme.hme}</strong> has successfully been reserved!
       </p>
+      {error && <ErrorMessage>{error}</ErrorMessage>}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
@@ -243,6 +250,7 @@ const HmeGenerator = (props: {
   client: ICloudClient;
 }) => {
   const [hmeEmail, setHmeEmail] = useState<string>();
+  const [listError, setListError] = useState<string>();
   const [hmeError, setHmeError] = useState<string>();
 
   const [reservedHme, setReservedHme] = useState<HmeEmail>();
@@ -259,13 +267,13 @@ const HmeGenerator = (props: {
 
   useEffect(() => {
     const fetchHmeList = async () => {
-      setHmeError(undefined);
+      setListError(undefined);
       try {
         const pms = new PremiumMailSettings(props.client);
         const result = await pms.listHme();
         setFwdToEmail(result.selectedForwardTo);
       } catch (e) {
-        setHmeError(e.toString());
+        setListError(e.toString());
       }
     };
 
@@ -308,12 +316,12 @@ const HmeGenerator = (props: {
 
   const onEmailRefreshClick = async () => {
     setIsEmailRefreshSubmitting(true);
-    setReservedHme(undefined);
     setHmeError(undefined);
     setReserveError(undefined);
     try {
       const pms = new PremiumMailSettings(props.client);
       setHmeEmail(await pms.generateHme());
+      setReservedHme(undefined);
     } catch (e) {
       setHmeError(e.toString());
     }
@@ -332,7 +340,7 @@ const HmeGenerator = (props: {
         setReservedHme(
           await pms.reserveHme(hmeEmail, label || tabHost, note || undefined)
         );
-        setLabel(undefined);
+        setLabel(tabHost);
         setNote(undefined);
       } catch (e) {
         setReserveError(e.toString());
@@ -355,7 +363,11 @@ const HmeGenerator = (props: {
       <div className="text-center space-y-1">
         <div>
           <span className="text-2xl">
-            <button className="mr-2" onClick={onEmailRefreshClick}>
+            <button
+              className="mr-2"
+              disabled={isEmailRefreshSubmitting || isUseSubmitting}
+              onClick={onEmailRefreshClick}
+            >
               <FontAwesomeIcon
                 className="text-sky-400 hover:text-sky-500 align-text-bottom"
                 icon={faRefresh}
@@ -368,6 +380,9 @@ const HmeGenerator = (props: {
             <p className="text-gray-400">Forward to: {fwdToEmail}</p>
           )}
         </div>
+        {listError && listError !== hmeError && (
+          <ErrorMessage>{listError}</ErrorMessage>
+        )}
         {hmeError && <ErrorMessage>{hmeError}</ErrorMessage>}
       </div>
       {hmeEmail && (
@@ -486,7 +501,12 @@ const HmeDetails = (props: {
   };
 
   const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    setError(undefined);
+    try {
+      await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    } catch (e) {
+      setError(e.toString());
+    }
   };
 
   const btnClassName =
