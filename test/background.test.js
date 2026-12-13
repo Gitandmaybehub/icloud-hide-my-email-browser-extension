@@ -39,6 +39,7 @@ const listeners = {
 };
 const sentToTabs = [];
 const fetchedUrls = [];
+let acceptsInput;
 let menu;
 let storage = {};
 let activeTabId;
@@ -59,6 +60,7 @@ const fakeBrowser = {
         throw new Error('Could not establish connection.');
       }
       sentToTabs.push({ tabId, message });
+      return acceptsInput;
     },
   },
   storage: {
@@ -146,6 +148,7 @@ const onMessage = (message, sender) => listeners.onMessage[0](message, sender);
 beforeEach(() => {
   sentToTabs.length = 0;
   fetchedUrls.length = 0;
+  acceptsInput = true;
   activeTabId = 99;
   icloud = 'ok';
   deadTabIds = [];
@@ -293,19 +296,31 @@ test('right-click keeps the filled address when clipboard access is unavailable'
     dispatchEvent() {}
   };
   global.document = {
+    addEventListener: (name, fn) =>
+      fn({ target: global.document.activeElement }),
     querySelectorAll: () => [],
     activeElement: new global.HTMLInputElement(),
   };
+  global.document.activeElement.type = 'email';
   global.MutationObserver = class {
     observe() {}
   };
   await require('../src/pages/Content/script.ts').default();
   const write = listeners.onMessage.at(-1);
-  await write({
+  const accepted = await write({
     type: MessageType.ActiveInputElementWrite,
     data: { text: 'new@icloud.com', copyToClipboard: true },
   });
+  assert.equal(accepted, true);
   assert.equal(global.document.activeElement.value, 'new@icloud.com');
+  global.document.activeElement = {};
+  assert.equal(
+    await write({
+      type: MessageType.ActiveInputElementWrite,
+      data: { text: 'loading' },
+    }),
+    false
+  );
 });
 
 test('an offline update leaves the saved right-click action usable after recovery', async () => {
@@ -326,4 +341,14 @@ test('timeouts, throttling and server errors do not expire the session', async (
     assert.equal(await client.checkAuthentication(), undefined);
     await assert.rejects(client.validateSession(), { status: icloud });
   }
+});
+
+test('right-click skips frames and requires an explicit writable input reply', async () => {
+  const click = listeners.onContextMenuClicked[0];
+  await click({ menuItemId: CONTEXT_MENU_ITEM_ID, frameId: 1 }, { id: 7 });
+  assert.equal(sentToTabs.length, 0);
+  for (acceptsInput of [false, undefined]) {
+    await click({ menuItemId: CONTEXT_MENU_ITEM_ID }, { id: 7 });
+  }
+  assert.equal(fetchedUrls.length, 0);
 });

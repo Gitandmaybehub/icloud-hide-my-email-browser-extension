@@ -200,6 +200,15 @@ export default async function main(): Promise<void> {
     subtree: true,
   });
 
+  let contextTarget: EventTarget | null = null;
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      contextTarget = event.target;
+    },
+    true
+  );
+
   browser.runtime.onMessage.addListener((uncastedMessage: unknown) => {
     const message = uncastedMessage as Message<unknown>;
 
@@ -273,34 +282,45 @@ export default async function main(): Promise<void> {
           }
         }
         break;
-      case MessageType.ActiveInputElementWrite:
-        {
-          const { activeElement } = document;
-          if (!activeElement || !(activeElement instanceof HTMLInputElement)) {
-            break;
-          }
-
-          const {
-            data: { text, copyToClipboard },
-          } = message as Message<ActiveInputElementWriteData>;
-          activeElement.value = text;
-          activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-          activeElement.dispatchEvent(new Event('change', { bubbles: true }));
-          if (copyToClipboard) {
-            navigator.clipboard?.writeText(text).catch(console.debug);
-          }
-
-          // Remove button if it exists. This should rarely happen as context menu
-          // users are expected to have turned off button support.
-          const found = autofillableInputElements.find((ael) =>
-            ael.inputElement.isEqualNode(activeElement)
-          );
-          const buttonSupport = found?.buttonSupport;
-          if (buttonSupport) {
-            removeButtonSupport(activeElement, buttonSupport);
-          }
+      case MessageType.ActiveInputElementWrite: {
+        const { activeElement } = document;
+        if (
+          !(activeElement instanceof HTMLInputElement) ||
+          activeElement !== contextTarget ||
+          activeElement.readOnly ||
+          activeElement.disabled ||
+          !['email', 'text', 'search', 'url', 'tel', 'password'].includes(
+            activeElement.type
+          )
+        ) {
+          return Promise.resolve(false);
         }
-        break;
+
+        const {
+          data: { text, copyToClipboard },
+        } = message as Message<ActiveInputElementWriteData>;
+        if (copyToClipboard !== undefined) contextTarget = null;
+        activeElement.value = text;
+        activeElement.dispatchEvent(new Event('input', { bubbles: true }));
+        activeElement.dispatchEvent(new Event('change', { bubbles: true }));
+        if (copyToClipboard) {
+          navigator.clipboard?.writeText(text).catch(console.debug);
+        }
+
+        // Remove button if it exists. This should rarely happen as context menu
+        // users are expected to have turned off button support.
+        const found = autofillableInputElements.find((ael) =>
+          ael.inputElement.isEqualNode(activeElement)
+        );
+        const buttonSupport = found?.buttonSupport;
+        if (buttonSupport) {
+          removeButtonSupport(activeElement, buttonSupport);
+        }
+        return Promise.resolve(
+          activeElement.value === text &&
+            document.activeElement === activeElement
+        );
+      }
       default:
         break;
     }

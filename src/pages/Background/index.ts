@@ -243,16 +243,17 @@ browser.storage.onChanged.addListener((changes, namespace) => {
 
 // Upon clicking on the context menu item, we generate an email, reserve it, and emit it back to the content script
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID) {
+  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID || !tab?.id || info.frameId) {
     return;
   }
 
   try {
-    await sendMessageToTab(
+    const accepted = await sendMessageToTab(
       MessageType.ActiveInputElementWrite,
-      { text: LOADING_COPY } as ActiveInputElementWriteData,
+      { text: LOADING_COPY },
       tab
     );
+    if (accepted !== true) return;
   } catch (e) {
     // The page cannot receive the address (for example it was open before
     // the extension was installed or reloaded). Stop before reserving one
