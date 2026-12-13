@@ -38,7 +38,7 @@ import {
   TitledComponent,
   Link,
 } from '../../commonComponents';
-import { setBrowserStorageValue, Store } from '../../storage';
+import { Store } from '../../storage';
 
 import browser from 'webextension-polyfill';
 import Fuse from 'fuse.js';
@@ -141,12 +141,18 @@ const SignInInstructions = () => {
 };
 
 const ReservationResult = (props: { hme: HmeEmail }) => {
+  const [error, setError] = useState<string>();
   const onCopyToClipboardClick = async () => {
     await navigator.clipboard.writeText(props.hme.hme);
   };
 
   const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    setError(undefined);
+    try {
+      await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    } catch (e) {
+      setError(e.toString());
+    }
   };
 
   const btnClassName =
@@ -160,6 +166,7 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
       <p>
         <strong>{props.hme.hme}</strong> has successfully been reserved!
       </p>
+      {error && <ErrorMessage>{error}</ErrorMessage>}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
@@ -212,19 +219,29 @@ const SignOutButton = (props: {
   callback: TransitionCallback<'SIGN_OUT'>;
   client: ICloudClient;
 }) => {
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
   return (
-    <FooterButton
-      className="text-sky-400 hover:text-sky-500 focus:outline-sky-400"
-      onClick={async () => {
-        await props.client.signOut();
-        // TODO: call the react state setter instead
-        setBrowserStorageValue('clientState', undefined);
-        performDeauthSideEffects();
-        props.callback('SIGN_OUT');
-      }}
-      label="Sign out"
-      icon={faSignOut}
-    />
+    <>
+      <FooterButton
+        disabled={pending}
+        onClick={async () => {
+          setError(undefined);
+          setPending(true);
+          try {
+            await props.client.signOut();
+            performDeauthSideEffects();
+            props.callback('SIGN_OUT');
+          } catch (e) {
+            setError(e.toString());
+            setPending(false);
+          }
+        }}
+        label="Sign out"
+        icon={faSignOut}
+      />
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+    </>
   );
 };
 
@@ -233,6 +250,7 @@ const HmeGenerator = (props: {
   client: ICloudClient;
 }) => {
   const [hmeEmail, setHmeEmail] = useState<string>();
+  const [listError, setListError] = useState<string>();
   const [hmeError, setHmeError] = useState<string>();
 
   const [reservedHme, setReservedHme] = useState<HmeEmail>();
@@ -249,13 +267,13 @@ const HmeGenerator = (props: {
 
   useEffect(() => {
     const fetchHmeList = async () => {
-      setHmeError(undefined);
+      setListError(undefined);
       try {
         const pms = new PremiumMailSettings(props.client);
         const result = await pms.listHme();
         setFwdToEmail(result.selectedForwardTo);
       } catch (e) {
-        setHmeError(e.toString());
+        setListError(e.toString());
       }
     };
 
@@ -298,12 +316,12 @@ const HmeGenerator = (props: {
 
   const onEmailRefreshClick = async () => {
     setIsEmailRefreshSubmitting(true);
-    setReservedHme(undefined);
     setHmeError(undefined);
     setReserveError(undefined);
     try {
       const pms = new PremiumMailSettings(props.client);
       setHmeEmail(await pms.generateHme());
+      setReservedHme(undefined);
     } catch (e) {
       setHmeError(e.toString());
     }
@@ -322,7 +340,7 @@ const HmeGenerator = (props: {
         setReservedHme(
           await pms.reserveHme(hmeEmail, label || tabHost, note || undefined)
         );
-        setLabel(undefined);
+        setLabel(tabHost);
         setNote(undefined);
       } catch (e) {
         setReserveError(e.toString());
@@ -345,7 +363,11 @@ const HmeGenerator = (props: {
       <div className="text-center space-y-1">
         <div>
           <span className="text-2xl">
-            <button className="mr-2" onClick={onEmailRefreshClick}>
+            <button
+              className="mr-2"
+              disabled={isEmailRefreshSubmitting || isUseSubmitting}
+              onClick={onEmailRefreshClick}
+            >
               <FontAwesomeIcon
                 className="text-sky-400 hover:text-sky-500 align-text-bottom"
                 icon={faRefresh}
@@ -358,6 +380,9 @@ const HmeGenerator = (props: {
             <p className="text-gray-400">Forward to: {fwdToEmail}</p>
           )}
         </div>
+        {listError && listError !== hmeError && (
+          <ErrorMessage>{listError}</ErrorMessage>
+        )}
         {hmeError && <ErrorMessage>{hmeError}</ErrorMessage>}
       </div>
       {hmeEmail && (
@@ -476,7 +501,12 @@ const HmeDetails = (props: {
   };
 
   const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    setError(undefined);
+    try {
+      await sendMessageToTab(MessageType.Autofill, props.hme.hme);
+    } catch (e) {
+      setError(e.toString());
+    }
   };
 
   const btnClassName =
@@ -591,7 +621,7 @@ const HmeManager = (props: {
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
   const [hmeEmailsError, setHmeEmailsError] = useState<string>();
   const [isFetching, setIsFetching] = useState(true);
-  const [selectedHmeIdx, setSelectedHmeIdx] = useState(0);
+  const [requestedHmeIdx, setSelectedHmeIdx] = useState(0);
   const [searchPrompt, setSearchPrompt] = useState<string>();
 
   useEffect(() => {
@@ -633,9 +663,10 @@ const HmeManager = (props: {
     const hmeEmails =
       searchHmeEmails(searchPrompt || '', fetchedHmeEmails) || fetchedHmeEmails;
 
-    if (selectedHmeIdx >= hmeEmails.length) {
-      setSelectedHmeIdx(hmeEmails.length - 1);
-    }
+    const selectedHmeIdx = Math.min(
+      requestedHmeIdx,
+      Math.max(0, hmeEmails.length - 1)
+    );
 
     const selectedHmeEmail = hmeEmails[selectedHmeIdx];
 
@@ -802,35 +833,43 @@ const Popup = () => {
     useBrowserStorageState('clientState', undefined);
   const [clientAuthStateSynced, setClientAuthStateSynced] = useState(false);
 
+  const [connectionError, setConnectionError] = useState<string>();
   useEffect(() => {
     const syncClientAuthState = async () => {
-      const isAuthenticated =
-        clientState?.setupUrl !== undefined &&
-        (await new ICloudClient(clientState.setupUrl).isAuthenticated());
-
-      if (isAuthenticated) {
-        setState((prevState) =>
-          prevState === PopupState.SignedOut
-            ? PopupState.Authenticated
-            : prevState
-        );
-      } else {
-        setState(PopupState.SignedOut);
-        setClientState(undefined);
-        performDeauthSideEffects();
+      const client = clientState && constructClient(clientState);
+      try {
+        if (client && (await client.validateSession())) {
+          if (!isEqual(client.webservices, clientState?.webservices)) {
+            setClientState({
+              setupUrl: client.setupUrl,
+              webservices: client.webservices,
+            });
+          }
+          setState((prevState) =>
+            prevState === PopupState.SignedOut
+              ? PopupState.Authenticated
+              : prevState
+          );
+        } else {
+          setState(PopupState.SignedOut);
+          setClientState(undefined);
+          performDeauthSideEffects();
+        }
+      } catch (e) {
+        setConnectionError(e.toString());
       }
-
       setClientAuthStateSynced(true);
     };
 
-    if (!isClientStateLoading && !clientAuthStateSynced) {
+    if (!isStateLoading && !isClientStateLoading && !clientAuthStateSynced) {
       syncClientAuthState();
     }
   }, [
     setState,
     setClientState,
     clientAuthStateSynced,
-    clientState?.setupUrl,
+    clientState,
+    isStateLoading,
     isClientStateLoading,
   ]);
 
@@ -839,8 +878,17 @@ const Popup = () => {
       <div className="max-w-md w-full">
         {isStateLoading || !clientAuthStateSynced ? (
           <Spinner />
+        ) : connectionError ? (
+          <ErrorMessage>{connectionError}</ErrorMessage>
         ) : (
-          transitionToNextStateElement(state, setState, clientState)
+          transitionToNextStateElement(
+            state,
+            (next) => {
+              setState(next);
+              if (next === PopupState.SignedOut) setClientState(undefined);
+            },
+            clientState
+          )
         )}
       </div>
     </div>
