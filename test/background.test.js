@@ -365,3 +365,12 @@ test('list errors preserve the reason returned by iCloud', async () => {
     /List unavailable/
   );
 });
+
+test('only a new install opens the guide through the browser wrapper', async () => {
+  const opened = [];
+  fakeBrowser.tabs.create = async ({ url }) => opened.push(url);
+  for (const reason of ['install', 'update']) {
+    await Promise.all(listeners.onInstalled.map((fn) => fn({ reason })));
+  }
+  assert.deepEqual(opened, [fakeBrowser.runtime.getURL('userguide.html')]);
+});

@@ -374,7 +374,7 @@ browser.runtime.onInstalled.addListener(
     const userguideUrl = browser.runtime.getURL('userguide.html');
 
     if (details.reason === 'install') {
-      chrome.tabs.create({ url: userguideUrl }).then(console.debug);
+      await browser.tabs.create({ url: userguideUrl }).catch(console.debug);
     }
   }
 );
