@@ -148,7 +148,8 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
   host.setAttribute('data-hide-my-email', id);
   host.style.cssText =
     'position:fixed;top:0;left:0;z-index:2147483647;display:none;margin:0;padding:0;border:0;';
-  const shadow = host.attachShadow({ mode: 'open' });
+  // Closed, so the page cannot reach into the card or restyle it.
+  const shadow = host.attachShadow({ mode: 'closed' });
   shadow.innerHTML = `<style>${CARD_CSS}</style>
     <div class="card" role="dialog" aria-label="Hide My Email">
       <div class="row" role="button" tabindex="-1">
@@ -259,7 +260,9 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
     suggestion.hide();
   });
 
-  row.addEventListener('click', async () => {
+  // Reserves the address in iCloud. Only call this for a real click or key
+  // press (ev.isTrusted), so a page's own script can never trigger it.
+  const reserve = async () => {
     if (suggestion.state.kind !== 'ready') return;
     const hme = suggestion.state.hme;
     suggestion.setState({ kind: 'loading' });
@@ -267,6 +270,10 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       type: MessageType.ReservationRequest,
       data: { hme, label: window.location.host, elementId: id },
     } as Message<ReservationRequestData>);
+  };
+
+  row.addEventListener('click', (ev) => {
+    if (ev.isTrusted) reserve();
   });
 
   const onFocus = async () => {
@@ -294,6 +301,7 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
   };
 
   const onKeydown = (ev: KeyboardEvent) => {
+    if (!ev.isTrusted) return;
     if (ev.key === 'Escape' && visible) {
       dismissed = true;
       suggestion.hide();
@@ -303,7 +311,7 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       suggestion.state.kind === 'ready'
     ) {
       ev.preventDefault();
-      row.click();
+      reserve();
     }
   };
 
