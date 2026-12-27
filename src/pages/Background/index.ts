@@ -22,8 +22,6 @@ import isEqual from 'lodash.isequal';
 import {
   CONTEXT_MENU_ITEM_ID,
   LOADING_COPY,
-  NOTIFICATION_MESSAGE_COPY,
-  NOTIFICATION_TITLE_COPY,
   SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
 } from './constants';
@@ -52,12 +50,7 @@ const performDeauthSideEffects = () => {
     .catch(console.debug);
 };
 
-const performAuthSideEffects = (
-  client: ICloudClient,
-  options: { notification?: boolean } = {}
-) => {
-  const { notification = false } = options;
-
+const performAuthSideEffects = (client: ICloudClient) => {
   setBrowserStorageValue('clientState', {
     setupUrl: client.setupUrl,
     webservices: client.webservices,
@@ -67,19 +60,6 @@ const performAuthSideEffects = (
     .update(CONTEXT_MENU_ITEM_ID, {
       title: SIGNED_IN_CTA_COPY,
       enabled: true,
-    })
-    .catch(console.debug);
-
-  if (notification) notifyReady();
-};
-
-const notifyReady = () => {
-  browser.notifications
-    .create({
-      type: 'basic',
-      title: NOTIFICATION_TITLE_COPY,
-      message: NOTIFICATION_MESSAGE_COPY,
-      iconUrl: 'icon-128.png',
     })
     .catch(console.debug);
 };
@@ -324,7 +304,7 @@ browser.webRequest.onResponseStarted.addListener(
     const client = new ICloudClient(setupUrl);
     const isAuthenticated = await client.isAuthenticated();
     if (isAuthenticated) {
-      performAuthSideEffects(client, { notification: true });
+      performAuthSideEffects(client);
     }
   },
   {
@@ -367,18 +347,6 @@ browser.webRequest.onResponseStarted.addListener(
 
 // Firefox recreates menus on every startup. Reuse that check on install.
 const startupMenu = isFirefox ? setupContextMenu() : undefined;
-browser.runtime.onInstalled.addListener(async ({ reason }) => {
-  const authenticated = await (startupMenu ?? setupContextMenu());
-  if (authenticated && ['install', 'update'].includes(reason)) notifyReady();
+browser.runtime.onInstalled.addListener(async () => {
+  await (startupMenu ?? setupContextMenu());
 });
-
-// Present the user with a getting-started guide.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    const userguideUrl = browser.runtime.getURL('userguide.html');
-
-    if (details.reason === 'install') {
-      await browser.tabs.create({ url: userguideUrl }).catch(console.debug);
-    }
-  }
-);

@@ -370,13 +370,20 @@ test('list errors preserve the reason returned by iCloud', async () => {
   );
 });
 
-test('only a new install opens the guide through the browser wrapper', async () => {
+test('install and update do not open a guide tab or show notifications', async () => {
   const opened = [];
+  const notified = [];
   fakeBrowser.tabs.create = async ({ url }) => opened.push(url);
+  fakeBrowser.notifications.create = async (opts) => notified.push(opts);
   for (const reason of ['install', 'update']) {
     await Promise.all(listeners.onInstalled.map((fn) => fn({ reason })));
   }
-  assert.deepEqual(opened, [fakeBrowser.runtime.getURL('userguide.html')]);
+  await responseListener('/accountLogin')({
+    statusCode: 200,
+    url: `${SETUP_URL}/accountLogin`,
+  });
+  assert.deepEqual(opened, []);
+  assert.deepEqual(notified, []);
 });
 
 test('sign out reports connection and service failures but accepts an empty success', async () => {

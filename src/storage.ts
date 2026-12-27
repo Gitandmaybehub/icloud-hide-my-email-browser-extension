@@ -25,7 +25,7 @@ export const DEFAULT_STORE = {
   iCloudHmeOptions: {
     autofill: {
       button: true,
-      contextMenu: true,
+      contextMenu: false,
     },
   },
   clientState: undefined,
