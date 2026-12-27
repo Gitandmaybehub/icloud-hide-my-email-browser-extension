@@ -28,7 +28,7 @@ export type GenerationResponseData = {
 
 export type ActiveInputElementWriteData = {
   text: string;
-  copyToClipboard: boolean;
+  copyToClipboard?: boolean;
 };
 
 export type ReservationResponseData = GenerationResponseData;
@@ -37,7 +37,7 @@ export const sendMessageToTab = async (
   type: MessageType,
   data: unknown,
   tab?: browser.Tabs.Tab
-): Promise<void> => {
+): Promise<unknown> => {
   if (tab === undefined) {
     [tab] = await browser.tabs.query({
       active: true,
@@ -46,7 +46,7 @@ export const sendMessageToTab = async (
   }
 
   if (tab?.id !== undefined) {
-    await browser.tabs.sendMessage(tab.id, {
+    return browser.tabs.sendMessage(tab.id, {
       type,
       data,
     });

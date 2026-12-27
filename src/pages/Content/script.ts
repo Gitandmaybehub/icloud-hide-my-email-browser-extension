@@ -148,7 +148,9 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
   host.setAttribute('data-hide-my-email', id);
   host.style.cssText =
     'position:fixed;top:0;left:0;z-index:2147483647;display:none;margin:0;padding:0;border:0;';
-  const shadow = host.attachShadow({ mode: 'open' });
+  // Closed, so the page cannot inspect the shadow root, read generated
+  // addresses, or restyle the card.
+  const shadow = host.attachShadow({ mode: 'closed' });
   shadow.innerHTML = `<style>${CARD_CSS}</style>
     <div class="card" role="dialog" aria-label="Hide My Email">
       <div class="row" role="button" tabindex="-1">
@@ -213,6 +215,8 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
     if (visible) schedulePosition();
   };
 
+  let requested = false;
+
   const suggestion: Suggestion = {
     id,
     host,
@@ -234,6 +238,10 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
     },
     hide: () => {
       visible = false;
+      if (frame && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+      frame = 0;
       host.style.display = 'none';
       window.removeEventListener('scroll', schedulePosition, true);
       window.removeEventListener('resize', schedulePosition);
@@ -243,6 +251,7 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       host.remove();
       suggestionsById.delete(id);
       inputElement.removeEventListener('focus', onFocus);
+      inputElement.removeEventListener('click', onInputClick);
       inputElement.removeEventListener('blur', onBlur);
       inputElement.removeEventListener('input', onInput);
       inputElement.removeEventListener('keydown', onKeydown);
@@ -251,15 +260,20 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
 
   // Keep focus in the email box when the card is clicked, so the
   // box's blur handler does not close the card mid-click.
-  host.addEventListener('mousedown', (ev) => ev.preventDefault());
+  host.addEventListener('mousedown', (ev) => {
+    if (ev.isTrusted) ev.preventDefault();
+  });
 
   closeBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    if (!ev.isTrusted) return;
     dismissed = true;
     suggestion.hide();
   });
 
-  row.addEventListener('click', async () => {
+  // Reserves the address in iCloud. Only call this for a real click or key
+  // press (ev.isTrusted), so a page's own script can never trigger it.
+  const reserve = async () => {
     if (suggestion.state.kind !== 'ready') return;
     const hme = suggestion.state.hme;
     suggestion.setState({ kind: 'loading' });
@@ -267,9 +281,15 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       type: MessageType.ReservationRequest,
       data: { hme, label: window.location.host, elementId: id },
     } as Message<ReservationRequestData>);
+  };
+
+  row.addEventListener('click', (ev) => {
+    if (!ev.isTrusted) return;
+    reserve();
   });
 
-  const onFocus = async () => {
+  const requestGenerate = async () => {
+    requested = true;
     dismissed = false;
     // Stay quiet until there is an address to offer: no loading or
     // signed-out card on every email box.
@@ -282,7 +302,29 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
     });
   };
 
-  const onBlur = () => suggestion.hide();
+  const onFocus = async (ev: FocusEvent) => {
+    if (!ev.isTrusted) return;
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.userActivation &&
+      !navigator.userActivation.isActive
+    ) {
+      return;
+    }
+    await requestGenerate();
+  };
+
+  // Support autofocused email fields once the user actually clicks into them.
+  const onInputClick = async (ev: MouseEvent) => {
+    if (!ev.isTrusted) return;
+    if (document.activeElement !== inputElement || requested) return;
+    await requestGenerate();
+  };
+
+  const onBlur = () => {
+    requested = false;
+    suggestion.hide();
+  };
 
   // The person is typing their own address: get out of the way.
   const onInput = (ev: Event) => {
@@ -294,6 +336,7 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
   };
 
   const onKeydown = (ev: KeyboardEvent) => {
+    if (!ev.isTrusted) return;
     if (ev.key === 'Escape' && visible) {
       dismissed = true;
       suggestion.hide();
@@ -303,22 +346,18 @@ const makeSuggestion = (inputElement: HTMLInputElement): Suggestion => {
       suggestion.state.kind === 'ready'
     ) {
       ev.preventDefault();
-      row.click();
+      reserve();
     }
   };
 
   inputElement.addEventListener('focus', onFocus);
+  inputElement.addEventListener('click', onInputClick);
   inputElement.addEventListener('blur', onBlur);
   inputElement.addEventListener('input', onInput);
   inputElement.addEventListener('keydown', onKeydown);
 
   render(suggestion.state);
   suggestionsById.set(id, suggestion);
-
-  // The email box may already be focused when the page loads.
-  if (document.activeElement === inputElement) {
-    onFocus();
-  }
 
   return suggestion;
 };
@@ -355,6 +394,18 @@ export default async function main(): Promise<void> {
     item.suggestion = undefined;
   };
 
+  const matchingInputs = (node: Element) => {
+    const inputs = Array.from(
+      node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
+    );
+    if (
+      node instanceof HTMLInputElement &&
+      node.matches(EMAIL_INPUT_QUERY_STRING)
+    )
+      inputs.push(node);
+    return inputs;
+  };
+
   const mutationCallback: MutationCallback = (mutations) => {
     mutations.forEach((mutation) => {
       mutation.addedNodes.forEach((node) => {
@@ -362,15 +413,10 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const addedElements = Array.from(
-          node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
-        );
-        if (node.matches(EMAIL_INPUT_QUERY_STRING)) {
-          addedElements.push(node as HTMLInputElement);
-        }
+        const addedElements = matchingInputs(node);
         addedElements.forEach((el) => {
           const elementExists = autofillableInputElements.some(
-            (item) => item.inputElement === el
+            (item) => el === item.inputElement
           );
           if (!elementExists) {
             autofillableInputElements.push(makeAutofillableInputElement(el));
@@ -383,16 +429,11 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const removedElements = Array.from(
-          node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
-        );
-        if (node.matches(EMAIL_INPUT_QUERY_STRING)) {
-          removedElements.push(node as HTMLInputElement);
-        }
+        const removedElements = matchingInputs(node);
         removedElements.forEach((el) => {
           if (el.isConnected) return;
           const foundIndex = autofillableInputElements.findIndex(
-            (item) => item.inputElement === el
+            (item) => el === item.inputElement
           );
           if (foundIndex !== -1) {
             const [removed] = autofillableInputElements.splice(foundIndex, 1);
@@ -409,6 +450,15 @@ export default async function main(): Promise<void> {
     attributes: false,
     subtree: true,
   });
+
+  let contextTarget: EventTarget | null = null;
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      contextTarget = event.target;
+    },
+    true
+  );
 
   browser.runtime.onMessage.addListener((uncastedMessage: unknown) => {
     const message = uncastedMessage as Message<unknown>;
@@ -470,29 +520,46 @@ export default async function main(): Promise<void> {
           removeAutofillable(found);
         }
         break;
-      case MessageType.ActiveInputElementWrite:
-        {
-          const { activeElement } = document;
-          if (!activeElement || !(activeElement instanceof HTMLInputElement)) {
-            break;
-          }
+      case MessageType.ActiveInputElementWrite: {
+        const { activeElement } = document;
+        if (
+          !(activeElement instanceof HTMLInputElement) ||
+          activeElement !== contextTarget ||
+          activeElement.readOnly ||
+          activeElement.disabled ||
+          !['email', 'text', 'search', 'url', 'tel', 'password'].includes(
+            activeElement.type
+          )
+        ) {
+          return Promise.resolve(false);
+        }
 
-          const {
-            data: { text, copyToClipboard },
-          } = message as Message<ActiveInputElementWriteData>;
-          fillInput(activeElement, text);
-          if (copyToClipboard) {
-            navigator.clipboard.writeText(text);
-          }
-
-          const found = autofillableInputElements.find(
-            (ael) => ael.inputElement === activeElement
-          );
-          if (found) {
-            removeAutofillable(found);
+        const {
+          data: { text, copyToClipboard },
+        } = message as Message<ActiveInputElementWriteData>;
+        if (copyToClipboard !== undefined) contextTarget = null;
+        fillInput(activeElement, text);
+        if (copyToClipboard) {
+          try {
+            Promise.resolve(navigator.clipboard?.writeText(text)).catch(
+              console.debug
+            );
+          } catch (e) {
+            console.debug(e);
           }
         }
-        break;
+
+        const found = autofillableInputElements.find(
+          (ael) => ael.inputElement === activeElement
+        );
+        if (found) {
+          removeAutofillable(found);
+        }
+        return Promise.resolve(
+          activeElement.value === text &&
+            document.activeElement === activeElement
+        );
+      }
       default:
         break;
     }

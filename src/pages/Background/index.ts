@@ -18,6 +18,7 @@ import {
   sendMessageToTab,
 } from '../../messages';
 import browser from 'webextension-polyfill';
+import isEqual from 'lodash.isequal';
 import {
   CONTEXT_MENU_ITEM_ID,
   LOADING_COPY,
@@ -65,81 +66,97 @@ const performAuthSideEffects = (client: ICloudClient) => {
 
 // ===== Message handling =====
 
-browser.runtime.onMessage.addListener(async (uncastedMessage: unknown) => {
-  const message = uncastedMessage as Message<unknown>;
+browser.runtime.onMessage.addListener(
+  async (uncastedMessage: unknown, sender: browser.Runtime.MessageSender) => {
+    const message = uncastedMessage as Message<unknown>;
+    // Reply to the tab that asked, not whichever tab is active by the time
+    // iCloud answers. Otherwise switching tabs mid-request loses the reply.
+    const reply = (type: MessageType, data: unknown) =>
+      sendMessageToTab(type, data, sender.tab).catch(console.debug);
 
-  switch (message.type) {
-    case MessageType.GenerateRequest:
-      {
-        const deauthCallback = async () => {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: SIGNED_OUT_CTA_COPY,
-            elementId,
-          });
-          performDeauthSideEffects();
-        };
+    switch (message.type) {
+      case MessageType.GenerateRequest:
+        {
+          const deauthCallback = async () => {
+            await reply(MessageType.GenerateResponse, {
+              error: SIGNED_OUT_CTA_COPY,
+              elementId,
+            });
+            performDeauthSideEffects();
+          };
 
-        const elementId = message.data;
+          const elementId = message.data;
 
-        const clientState = await getBrowserStorageValue('clientState');
-        if (clientState === undefined) {
-          await deauthCallback();
-          break;
+          const clientState = await getBrowserStorageValue('clientState');
+          if (clientState === undefined) {
+            await deauthCallback();
+            break;
+          }
+
+          const client = new ICloudClient(
+            clientState.setupUrl,
+            clientState.webservices
+          );
+          const isClientAuthenticated = await client.checkAuthentication();
+          if (isClientAuthenticated === false) {
+            await deauthCallback();
+            break;
+          }
+
+          try {
+            const pms = new PremiumMailSettings(client);
+            if (
+              isClientAuthenticated &&
+              !isEqual(client.webservices, clientState.webservices) &&
+              isEqual(await getBrowserStorageValue('clientState'), clientState)
+            ) {
+              await setBrowserStorageValue('clientState', {
+                ...clientState,
+                webservices: client.webservices,
+              });
+            }
+            const hme = await pms.generateHme();
+            await reply(MessageType.GenerateResponse, {
+              hme,
+              elementId,
+            });
+          } catch (e) {
+            await reply(MessageType.GenerateResponse, {
+              error: e.toString(),
+              elementId,
+            });
+          }
         }
-
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices
-        );
-        const isClientAuthenticated = await client.isAuthenticated();
-        if (!isClientAuthenticated) {
-          await deauthCallback();
-          break;
+        break;
+      case MessageType.ReservationRequest:
+        {
+          const { hme, label, elementId } =
+            message.data as ReservationRequestData;
+          const client = await constructClient();
+          // Given that the reservation step happens shortly after
+          // the generation step, it is safe to assume that the client's
+          // auth state has been recently validated. Hence, we are
+          // skipping token validation.
+          try {
+            const pms = new PremiumMailSettings(client);
+            await pms.reserveHme(hme, label);
+            await reply(MessageType.ReservationResponse, {
+              hme,
+              elementId,
+            });
+          } catch (e) {
+            await reply(MessageType.ReservationResponse, {
+              error: e.toString(),
+              elementId,
+            });
+          }
         }
-
-        try {
-          const pms = new PremiumMailSettings(client);
-          const hme = await pms.generateHme();
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            hme,
-            elementId,
-          });
-        } catch (e) {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    case MessageType.ReservationRequest:
-      {
-        const { hme, label, elementId } =
-          message.data as ReservationRequestData;
-        const client = await constructClient();
-        // Given that the reservation step happens shortly after
-        // the generation step, it is safe to assume that the client's
-        // auth state has been recently validated. Hence, we are
-        // skipping token validation.
-        try {
-          const pms = new PremiumMailSettings(client);
-          await pms.reserveHme(hme, label);
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            hme,
-            elementId,
-          });
-        } catch (e) {
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    default:
-      break;
+        break;
+      default:
+        break;
+    }
   }
-});
+);
 
 // ===== Context menu =====
 
@@ -148,35 +165,35 @@ const setupContextMenu = async () => {
     (await getBrowserStorageValue('iCloudHmeOptions')) ||
     DEFAULT_STORE.iCloudHmeOptions;
 
-  browser.contextMenus.create(
-    {
-      id: CONTEXT_MENU_ITEM_ID,
-      title: LOADING_COPY,
-      contexts: ['editable'],
-      enabled: false,
-      visible: options.autofill.contextMenu,
-    },
-    async () => {
-      const client = await constructClient();
-      const isAuthenticated = await client.isAuthenticated();
-      if (isAuthenticated) {
-        performAuthSideEffects(client);
-      } else {
-        performDeauthSideEffects();
-      }
-    }
-  );
+  await new Promise<void>((resolve) => {
+    browser.contextMenus.create(
+      {
+        id: CONTEXT_MENU_ITEM_ID,
+        title: LOADING_COPY,
+        contexts: ['editable'],
+        enabled: false,
+        visible: options.autofill.contextMenu,
+      },
+      resolve
+    );
+  });
+  const client = await constructClient();
+  const isAuthenticated = await client.checkAuthentication();
+  if (isAuthenticated) {
+    performAuthSideEffects(client);
+  } else if (isAuthenticated === false) {
+    performDeauthSideEffects();
+  } else {
+    const saved = await getBrowserStorageValue('clientState');
+    await browser.contextMenus
+      .update(CONTEXT_MENU_ITEM_ID, {
+        title: saved ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
+        enabled: !!saved,
+      })
+      .catch(console.debug);
+  }
+  return isAuthenticated;
 };
-
-// At any given time, there should be 1 created context menu item. We want to prevent
-// the creation of multiple items that serve the same purpose (i.e. the context menu having multiple
-// "Generate and reserve Hide My Email address" rows). We also want to prevent the lack of creation of one.
-// Chromium persists the context menu state across browser restarts. Hence in Chromium, the context menu item is
-// created once in the lifecycle of the extenstion's installation.
-// On Firefox though, the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user exits their browser session. For this reason, on Firefox, we create the context
-// menu item each time the background script is loaded.
-browser.runtime.onInstalled.addListener(setupContextMenu);
 
 type OptionsStorageChange = {
   [K in keyof browser.Storage.StorageChange]: browser.Storage.StorageChange[K] extends unknown
@@ -211,23 +228,32 @@ browser.storage.onChanged.addListener((changes, namespace) => {
 
 // Upon clicking on the context menu item, we generate an email, reserve it, and emit it back to the content script
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID) {
+  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID || !tab?.id || info.frameId) {
     return;
   }
 
-  sendMessageToTab(
-    MessageType.ActiveInputElementWrite,
-    { text: LOADING_COPY } as ActiveInputElementWriteData,
-    tab
-  );
+  try {
+    const accepted = await sendMessageToTab(
+      MessageType.ActiveInputElementWrite,
+      { text: LOADING_COPY },
+      tab
+    );
+    if (accepted !== true) return;
+  } catch (e) {
+    // The page cannot receive the address (for example it was open before
+    // the extension was installed or reloaded). Stop before reserving one
+    // the person would never see.
+    console.debug('Cannot reach the tab', e);
+    return;
+  }
 
   const serializedUrl = info.pageUrl || tab?.url;
   const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
 
   const client = await constructClient();
-  const isClientAuthenticated = await client.isAuthenticated();
+  const isClientAuthenticated = await client.checkAuthentication();
 
-  if (!isClientAuthenticated) {
+  if (isClientAuthenticated === false) {
     sendMessageToTab(
       MessageType.ActiveInputElementWrite,
       {
@@ -235,7 +261,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
         copyToClipboard: false,
       } as ActiveInputElementWriteData,
       tab
-    );
+    ).catch(console.debug);
     performDeauthSideEffects();
     return;
   }
@@ -257,7 +283,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
         copyToClipboard: false,
       } as ActiveInputElementWriteData,
       tab
-    );
+    ).catch(console.debug);
   }
 });
 
@@ -269,7 +295,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
 browser.webRequest.onResponseStarted.addListener(
   async (details: browser.WebRequest.OnResponseStartedDetailsType) => {
     const { statusCode, url } = details;
-    if (statusCode < 200 && statusCode > 299) {
+    if (statusCode < 200 || statusCode > 299) {
       console.debug('Request failed', details);
       return;
     }
@@ -294,8 +320,17 @@ browser.webRequest.onResponseStarted.addListener(
 // perform various side effects (e.g. disabling the context menu item)
 browser.webRequest.onResponseStarted.addListener(
   async (details: browser.WebRequest.OnResponseStartedDetailsType) => {
+    // The popup checks the logout response body, which can still report
+    // failure after the headers arrive. Only mirror external sign-outs here.
+    const origin = details.initiator || details.originUrl;
+    const extension = browser.runtime.getURL('');
+    if (
+      origin &&
+      (origin === extension.slice(0, -1) || origin.startsWith(extension))
+    )
+      return;
     const { statusCode } = details;
-    if (statusCode < 200 && statusCode > 299) {
+    if (statusCode < 200 || statusCode > 299) {
       console.debug('Request failed', details);
       return;
     }
@@ -310,26 +345,8 @@ browser.webRequest.onResponseStarted.addListener(
 
 // ===== Post installation hooks =====
 
-// Sync the extension with the authentication state of the browser.
-// If the user is already authenticated, they should not need to
-// log out and log back in in order to get the extension working.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    if (['install', 'update'].includes(details.reason)) {
-      const client = await constructClient();
-      const isAuthenticated = await client.isAuthenticated();
-      if (isAuthenticated) {
-        performAuthSideEffects(client);
-      } else {
-        performDeauthSideEffects();
-      }
-    }
-  }
-);
-
-// On Firefox the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user quits their browser. Hence on Firefox, we create the context
-// menu item each time the background script is loaded.
-if (isFirefox) {
-  setupContextMenu();
-}
+// Firefox recreates menus on every startup. Reuse that check on install.
+const startupMenu = isFirefox ? setupContextMenu() : undefined;
+browser.runtime.onInstalled.addListener(async () => {
+  await (startupMenu ?? setupContextMenu());
+});

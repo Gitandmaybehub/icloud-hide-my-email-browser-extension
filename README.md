@@ -1,10 +1,10 @@
 ![Before and after: the old full-width button squeezes the email box, the new card floats just below it](docs/before-after.png)
 
-> **This fork:** the Hide My Email suggestion is now a small floating card just below the email box. It never covers or squeezes the box, hides as soon as you type your own address, and closes with Escape, the X, or a click away. Press the down arrow to use the suggested address. It also stays quiet: no getting-started tab on install, no Mac alerts, no card when you are signed out, and the right-click menu line is off by default (turn it on in Settings).
+> **This fork:** the Hide My Email suggestion is now a small floating card just below the email box. It never covers or squeezes the box, hides as soon as you type your own address, and closes with Escape, the X, or a click away. Press the down arrow to use the suggested address. The card uses a closed shadow DOM and only reacts to real user interactions (trusted focus, click, and key events), so a page's own script cannot inspect, generate, or reserve addresses. It also stays quiet: no getting-started tab on install, no Mac alerts, no card when you are signed out, and the right-click menu line is off by default (turn it on in Settings).
 
 # iCloud Hide My Email Browser Extension
 
-[![Tests Status](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/workflows/tests/badge.svg)](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/actions/workflows/tests.yml)
+[![Tests Status](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/workflows/tests/badge.svg)](https://github.com/dedoussis/icloud-hide-my-email-browser-extension/actions/workflows/tests.yaml)
 
 [Hide My Email](https://support.apple.com/en-us/HT210425) is a premium privacy service of iCloud. Safari offers a native integration with Hide My Email, whereby users are prompted to generate a Hide My Email address upon registration to any website. This extension aims to bring a similar UX into a wider variety of browsers. In particular, it has been explicitly tested to work on:
 

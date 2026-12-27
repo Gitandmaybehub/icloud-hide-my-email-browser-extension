@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import './Options.css';
 import { useBrowserStorageState } from '../../hooks';
 import ICloudClient, { PremiumMailSettings } from '../../iCloudClient';
 import {
@@ -17,14 +16,17 @@ const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
   'To select a new Forward-To address, you first need to sign-in by following the instructions on the extension pop-up.';
 
 const SelectFwdToForm = () => {
+  const [settings, setSettings] = useState<PremiumMailSettings>();
   const [selectedFwdToEmail, setSelectedFwdToEmail] = useState<string>();
   const [fwdToEmails, setFwdToEmails] = useState<string[]>();
   const [isFetching, setIsFetching] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
-  const [clientState, setClientState, isClientStateLoading] =
-    useBrowserStorageState('clientState', undefined);
+  const [clientState, , isClientStateLoading] = useBrowserStorageState(
+    'clientState',
+    undefined
+  );
 
   useEffect(() => {
     const fetchHmeList = async () => {
@@ -37,17 +39,15 @@ const SelectFwdToForm = () => {
         return;
       }
 
-      const client = new ICloudClient(clientState.setupUrl);
-      const isClientAuthenticated = await client.isAuthenticated();
-      if (!isClientAuthenticated) {
-        setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-        setIsFetching(false);
-        return;
-      }
-
       try {
+        const client = new ICloudClient(clientState.setupUrl);
+        if (!(await client.validateSession())) {
+          setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
+          return;
+        }
         const pms = new PremiumMailSettings(client);
         const result = await pms.listHme();
+        setSettings(pms);
         setFwdToEmails((prevState) =>
           isEqual(prevState, result.forwardToEmails)
             ? prevState
@@ -64,27 +64,19 @@ const SelectFwdToForm = () => {
     if (!isClientStateLoading) {
       fetchHmeList();
     }
-  }, [setClientState, clientState?.setupUrl, isClientStateLoading]);
+  }, [clientState?.setupUrl, isClientStateLoading]);
 
   const onSelectedFwdToSubmit = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
     setIsSubmitting(true);
-    if (clientState === undefined) {
-      // Entering this branch of the control flow should not be possible
-      // as the client state is validated prior to rendering the form that
-      // triggered this event handler.
-      console.error('onSelectedFwdToSubmit: clientState is undefined');
+    setUpdateFwdToError(undefined);
+    if (!settings) {
       setUpdateFwdToError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
     } else if (selectedFwdToEmail) {
       try {
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices
-        );
-        const pms = new PremiumMailSettings(client);
-        await pms.updateForwardToHme(selectedFwdToEmail);
+        await settings.updateForwardToHme(selectedFwdToEmail);
       } catch (e) {
         setUpdateFwdToError(e.toString());
       }
@@ -112,7 +104,7 @@ const SelectFwdToForm = () => {
             id={`radio-${key}`}
             type="radio"
             disabled={isSubmitting}
-            name={`fwdto-radio-${key}`}
+            name="fwdto-radio"
             className="cursor-pointer w-4 h-4 accent-gray-900 hover:accent-gray-500"
           />
           <label
