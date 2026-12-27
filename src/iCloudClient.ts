@@ -1,4 +1,8 @@
-export class UnsuccessfulRequestError extends Error {}
+export class UnsuccessfulRequestError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 type ServiceName = 'premiummailsettings';
 
@@ -29,10 +33,15 @@ class ICloudClient {
 
     if (!response.ok) {
       throw new UnsuccessfulRequestError(
-        `Request to ${method} ${url} failed with status code ${response.status}`
+        `Request to ${method} ${url} failed with status code ${response.status}`,
+        response.status
       );
     }
 
+    if (url === `${this.setupUrl}/logout`) {
+      const body = await response.text();
+      return body.trim() ? JSON.parse(body) : undefined;
+    }
     return await response.json();
   }
 
@@ -44,11 +53,33 @@ class ICloudClient {
   }
 
   public async isAuthenticated(): Promise<boolean> {
+    return (await this.checkAuthentication()) === true;
+  }
+
+  // true: signed in. false: iCloud says the session is no longer valid.
+  // undefined: could not tell (offline, iCloud down or rate limiting), so
+  // callers should keep the saved sign-in instead of throwing it away.
+  public async checkAuthentication(): Promise<boolean | undefined> {
+    return this.validateSession().catch(() => undefined);
+  }
+
+  // Screens need the original connection error to display to the user.
+  public async validateSession(): Promise<boolean> {
     try {
       await this.validateToken();
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      const status = e instanceof UnsuccessfulRequestError ? e.status : 0;
+      if (
+        status &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408 &&
+        status !== 429
+      ) {
+        return false;
+      }
+      throw e;
     }
   }
 
@@ -69,12 +100,15 @@ class ICloudClient {
     options: { trust: boolean } = { trust: false }
   ): Promise<void> {
     const { trust } = options;
-    await this.request('POST', `${this.setupUrl}/logout`, {
+    const result = (await this.request('POST', `${this.setupUrl}/logout`, {
       data: {
         trustBrowsers: trust,
         allBrowsers: trust,
       },
-    }).catch(console.debug);
+    })) as { success?: boolean; error?: { errorMessage?: string } } | undefined;
+    if (result?.success === false || result?.error) {
+      throw new Error(result.error?.errorMessage || 'Sign out');
+    }
   }
 }
 
@@ -122,11 +156,14 @@ export class PremiumMailSettings {
   }
 
   async listHme(): Promise<ListHmeResult> {
-    const { result } = (await this.client.request(
+    const response = (await this.client.request(
       'GET',
       `${this.v2BaseUrl}/hme/list`
     )) as PremiumMailSettingsResponse<ListHmeResult>;
-    return result;
+    if (response.success === false || !response.result) {
+      throw new Error(response.error?.errorMessage);
+    }
+    return response.result;
   }
 
   async generateHme(): Promise<string> {

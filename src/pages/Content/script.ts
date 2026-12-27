@@ -39,7 +39,7 @@ const disableButton = (
   cursorClass: string,
   copy: string
 ): void => {
-  btn.innerHTML = copy;
+  btn.textContent = copy;
   btn.setAttribute('disabled', 'true');
   btn.classList.remove(className('hover-button'));
   btn.classList.forEach((name) => {
@@ -55,7 +55,7 @@ const enableButton = (
   cursorClass: string,
   copy: string
 ): void => {
-  btn.innerHTML = copy;
+  btn.textContent = copy;
   btn.removeAttribute('disabled');
   btn.classList.add(className('hover-button'));
   btn.classList.forEach((name) => {
@@ -98,7 +98,8 @@ const makeButtonSupport = (
 
   const btnOnMousedownCallback = async (ev: MouseEvent) => {
     ev.preventDefault();
-    const hme = btnElement.innerHTML;
+    const hme = btnElement.textContent;
+    if (!hme) return;
     disableButton(btnElement, 'cursor-progress', LOADING_COPY);
     await browser.runtime.sendMessage({
       type: MessageType.ReservationRequest,
@@ -148,6 +149,18 @@ export default async function main(): Promise<void> {
     makeAutofillableInputElement
   );
 
+  const matchingInputs = (node: Element) => {
+    const inputs = Array.from(
+      node.querySelectorAll<HTMLInputElement>(EMAIL_INPUT_QUERY_STRING)
+    );
+    if (
+      node instanceof HTMLInputElement &&
+      node.matches(EMAIL_INPUT_QUERY_STRING)
+    )
+      inputs.push(node);
+    return inputs;
+  };
+
   const mutationCallback: MutationCallback = (mutations) => {
     mutations.forEach((mutation) => {
       mutation.addedNodes.forEach((node) => {
@@ -155,12 +168,10 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const addedElements = node.querySelectorAll<HTMLInputElement>(
-          EMAIL_INPUT_QUERY_STRING
-        );
+        const addedElements = matchingInputs(node);
         addedElements.forEach((el) => {
-          const elementExists = autofillableInputElements.some((item) =>
-            el.isEqualNode(item.inputElement)
+          const elementExists = autofillableInputElements.some(
+            (item) => el === item.inputElement
           );
           if (!elementExists) {
             autofillableInputElements.push(makeAutofillableInputElement(el));
@@ -173,12 +184,11 @@ export default async function main(): Promise<void> {
           return;
         }
 
-        const removedElements = node.querySelectorAll<HTMLInputElement>(
-          EMAIL_INPUT_QUERY_STRING
-        );
+        const removedElements = matchingInputs(node);
         removedElements.forEach((el) => {
-          const foundIndex = autofillableInputElements.findIndex((item) =>
-            el.isEqualNode(item.inputElement)
+          if (el.isConnected) return;
+          const foundIndex = autofillableInputElements.findIndex(
+            (item) => el === item.inputElement
           );
           if (foundIndex !== -1) {
             const [{ inputElement, buttonSupport }] =
@@ -199,6 +209,15 @@ export default async function main(): Promise<void> {
     attributes: false,
     subtree: true,
   });
+
+  let contextTarget: EventTarget | null = null;
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      contextTarget = event.target;
+    },
+    true
+  );
 
   browser.runtime.onMessage.addListener((uncastedMessage: unknown) => {
     const message = uncastedMessage as Message<unknown>;
@@ -273,34 +292,45 @@ export default async function main(): Promise<void> {
           }
         }
         break;
-      case MessageType.ActiveInputElementWrite:
-        {
-          const { activeElement } = document;
-          if (!activeElement || !(activeElement instanceof HTMLInputElement)) {
-            break;
-          }
-
-          const {
-            data: { text, copyToClipboard },
-          } = message as Message<ActiveInputElementWriteData>;
-          activeElement.value = text;
-          activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-          activeElement.dispatchEvent(new Event('change', { bubbles: true }));
-          if (copyToClipboard) {
-            navigator.clipboard.writeText(text);
-          }
-
-          // Remove button if it exists. This should rarely happen as context menu
-          // users are expected to have turned off button support.
-          const found = autofillableInputElements.find((ael) =>
-            ael.inputElement.isEqualNode(activeElement)
-          );
-          const buttonSupport = found?.buttonSupport;
-          if (buttonSupport) {
-            removeButtonSupport(activeElement, buttonSupport);
-          }
+      case MessageType.ActiveInputElementWrite: {
+        const { activeElement } = document;
+        if (
+          !(activeElement instanceof HTMLInputElement) ||
+          activeElement !== contextTarget ||
+          activeElement.readOnly ||
+          activeElement.disabled ||
+          !['email', 'text', 'search', 'url', 'tel', 'password'].includes(
+            activeElement.type
+          )
+        ) {
+          return Promise.resolve(false);
         }
-        break;
+
+        const {
+          data: { text, copyToClipboard },
+        } = message as Message<ActiveInputElementWriteData>;
+        if (copyToClipboard !== undefined) contextTarget = null;
+        activeElement.value = text;
+        activeElement.dispatchEvent(new Event('input', { bubbles: true }));
+        activeElement.dispatchEvent(new Event('change', { bubbles: true }));
+        if (copyToClipboard) {
+          navigator.clipboard?.writeText(text).catch(console.debug);
+        }
+
+        // Remove button if it exists. This should rarely happen as context menu
+        // users are expected to have turned off button support.
+        const found = autofillableInputElements.find(
+          (ael) => ael.inputElement === activeElement
+        );
+        const buttonSupport = found?.buttonSupport;
+        if (buttonSupport) {
+          removeButtonSupport(activeElement, buttonSupport);
+        }
+        return Promise.resolve(
+          activeElement.value === text &&
+            document.activeElement === activeElement
+        );
+      }
       default:
         break;
     }
